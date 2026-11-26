@@ -368,6 +368,9 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return st.decide_suggestion(int(m.group(1)), body.get("rev"), accept=bool(body.get("accept")),
                                         actor="user")
+        m = re.fullmatch(r"/api/bill/([\w\-]+)/not_stock", path)
+        if m:   # once per supplier and company: "these are expenses/consumables, not stock"
+            return st.set_not_stock(m.group(1), confirm=bool(body.get("confirm")), actor="user")
         if path == "/api/bulk_approve":
             return bulk_approve(st, body.get("ref", ""), body.get("bills") or [])
         if path == "/api/help":

@@ -71,6 +71,8 @@ def process_page(page, engine, sdir: Path) -> dict:
     qr = read_einvoice_qr(page.image)
     qf = einvoice_fields(qr.payload) if qr.payload else None
     words = _ocr_cached(engine, page.image, sdir / "ocr_cache")
+    from .layout import save_words
+    save_words(sdir, page.index, page.width, page.height, words)   # for the supplier layout memory
     res = parse_page(words, qf, page_height=page.height)
     res["printed_amounts"] = printed_amounts(words)
     res["digit_tokens"] = sorted({d for w in words for d in [re.sub(r"\D", "", w.text)] if 5 <= len(d) <= 12})
@@ -391,9 +393,12 @@ def run(session: str, inputs: list[str], *, ocr: str = "rapid", offline: bool = 
         docs = group_pages(page_results)
         dup_pages = {d["pages"][0]["page"]: d["duplicate_of_page"] for d in docs if "duplicate_of_page" in d}
         records = [to_record(merge_document(d), f"{session}-{i:03d}") for i, d in enumerate(docs, start=1)]
+        from .layout import apply_all
+        n_layout = apply_all(records, sdir)       # suppliers with a saved layout: read at their positions too
         mark_duplicates(records, dup_pages)
         info = {"inputs": [str(Path(i)) for i in inputs], "files": sorted({p["source_file"] for p in page_results}),
-                "ocr_engine": engine.name, "offline": offline, "pages": len(page_results)}
+                "ocr_engine": engine.name, "offline": offline, "pages": len(page_results),
+                "read_with_saved_layout": n_layout}
         st.import_extraction(records, info)
         triage = None
         if st.firm:  # locked session: validate + Firm Check straight away (step 3)

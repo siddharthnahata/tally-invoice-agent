@@ -163,3 +163,40 @@ def additional_expense_ledger(name: str, parent: str = "Direct Expenses", *, app
             "<APPROPRIATEFOR>GST</APPROPRIATEFOR>"
             f"<GSTAPPROPRIATETO>{x(appropriate_to)}</GSTAPPROPRIATETO>"
             f"<EXCISEALLOCTYPE>{x(method)}</EXCISEALLOCTYPE></LEDGER>")
+
+
+# ------------------------------------------------------------------ inventory masters (TEST company only)
+# tia never creates stock items, units or godowns in a real company. These three are used only by
+# `tia tally calibrate-masters`, on the calibration test company, after the user approved the list. Layout copied
+# from the live export of a unit and a stock item the user created on screen (REPORTINGUQCDETAILS.LIST,
+# GSTDETAILS.LIST / HSNDETAILS.LIST as on a ledger); the step re-exports each one and checks it landed.
+
+def unit_master(name: str, formal_name: str, decimals: int, uqc: str, *, applicable_from: str) -> str:
+    if not 0 <= int(decimals) <= 4:
+        raise MasterError("BAD_UNIT", f"decimal places {decimals}: 0-4")
+    return (f'<UNIT NAME="{x(name)}" ACTION="Create"><NAME>{x(name)}</NAME>'
+            f"<ORIGINALNAME>{x(formal_name)}</ORIGINALNAME><ISSIMPLEUNIT>Yes</ISSIMPLEUNIT>"
+            f"<DECIMALPLACES>{int(decimals)}</DECIMALPLACES>"
+            f"<REPORTINGUQCDETAILS.LIST><APPLICABLEFROM>{applicable_from}</APPLICABLEFROM>"
+            f"<REPORTINGUQCNAME>{x(uqc)}</REPORTINGUQCNAME></REPORTINGUQCDETAILS.LIST></UNIT>")
+
+
+def godown_master(name: str) -> str:
+    return (f'<GODOWN NAME="{x(name)}" ACTION="Create"><NAME.LIST><NAME>{x(name)}</NAME></NAME.LIST>'
+            "<PARENT/></GODOWN>")
+
+
+def stock_item_master(name: str, unit: str, gst: GstDetails) -> str:
+    gst.check()
+    if gst.type_of_supply != "Goods" or not gst.hsn:
+        raise MasterError("BAD_GST_DETAILS", "a stock item needs type of supply Goods and an HSN code")
+    return (f'<STOCKITEM NAME="{x(name)}" ACTION="Create"><NAME.LIST><NAME>{x(name)}</NAME></NAME.LIST>'
+            f"<PARENT/><BASEUNITS>{x(unit)}</BASEUNITS>"
+            "<GSTAPPLICABLE>&#4; Applicable</GSTAPPLICABLE><GSTTYPEOFSUPPLY>Goods</GSTTYPEOFSUPPLY>"
+            "<GSTDETAILS.LIST>"
+            f"<APPLICABLEFROM>{gst.applicable_from}</APPLICABLEFROM><TAXABILITY>{x(gst.taxability)}</TAXABILITY>"
+            "<SRCOFGSTDETAILS>Specify Details Here</SRCOFGSTDETAILS>"
+            "<STATEWISEDETAILS.LIST><STATENAME>&#4; Any</STATENAME>" + gst.rate_xml() + "</STATEWISEDETAILS.LIST>"
+            "</GSTDETAILS.LIST>"
+            f"<HSNDETAILS.LIST><APPLICABLEFROM>{gst.applicable_from}</APPLICABLEFROM><HSNCODE>{x(gst.hsn)}</HSNCODE>"
+            "<SRCOFHSNDETAILS>Specify Details Here</SRCOFHSNDETAILS></HSNDETAILS.LIST></STOCKITEM>")

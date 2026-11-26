@@ -64,8 +64,20 @@ def fetch_lists(ts: TallySession, company: str) -> dict:
 
 
 def firm_of(profile: dict) -> dict:
-    return {k: value(profile, k) for k in ("company_name", "gstin", "state", "state_code", "round_off_ledger",
-                                           "default_purchase_voucher_type", "tally_host", "tally_port")}
+    return {k: value(profile, k) for k in ("company_name", "company_guid", "gstin", "state", "state_code",
+                                           "round_off_ledger", "default_purchase_voucher_type", "tally_host",
+                                           "tally_port")}
+
+
+def goods_not_in_stock(bill: dict, side: dict, L: dict) -> bool:
+    """Goods with quantities booked as an accounting invoice in a company that keeps inventory."""
+    return side.get("mode") == "accounting_invoice" and bool(L["features"].get("inventory_on")) and any(
+        i.get("qty") and supply_of(i.get("hsn")) == "Goods" for i in bill.get("items") or [])
+
+
+def not_stock_confirmation(guid: str | None, bill: dict) -> dict | None:
+    from . import mapping
+    return mapping.stock_treatment(guid or "", (bill.get("seller") or {}).get("gstin") or "")
 
 
 def _ts(profile: dict, timeout: float = 60) -> TallySession:
@@ -277,10 +289,16 @@ def side_warnings(bill: dict, side: dict, L: dict, firm: dict) -> list[dict]:
                 out.append(_w("LEDGER_HSN_BLANK", f"{pur!r} has no HSN/SAC: Tally's HSN summary will not show this "
                               "bill's codes. Posting needs this proven 'Included' on this Tally (test company first)",
                               "warn", "purchase_ledger"))
-    if side["mode"] == "accounting_invoice" and L["features"].get("inventory_on") and any(
-            i.get("qty") and supply_of(i.get("hsn")) == "Goods" for i in bill.get("items") or []):
-        out.append(_w("GOODS_NOT_IN_STOCK", "goods with quantities, booked as an accounting invoice: they will not "
-                      "enter stock (right for consumables/spares; for stock items use item invoice)", "warn", "mode"))
+    if goods_not_in_stock(bill, side, L):
+        ok = not_stock_confirmation(firm.get("company_guid"), bill)
+        if ok:
+            out.append(_w("GOODS_NOT_IN_STOCK", f"booked as expenses/consumables, not stock: you confirmed this for "
+                          f"this supplier on {ok['at'][:10]} (bill {ok.get('invoice_no') or ok.get('bill')})",
+                          "info", "mode"))
+        else:
+            out.append(_w("GOODS_NOT_IN_STOCK", "goods with quantities, booked as an accounting invoice: they will "
+                          "not enter stock. If this supplier's goods are expenses/consumables (not stock), confirm "
+                          "it once for this supplier; for stock items use item invoice", "block", "mode"))
     for head, name in (side["tax_ledgers"] or {}).items():
         if not name:
             out.append(_w("TAX_LEDGER_MISSING", f"choose the {head} ledger", "block", "tax_ledgers"))
@@ -376,7 +394,7 @@ def narration(bill: dict, meta: dict) -> str:
 
 def build(bill: dict, side: dict, L: dict, profile: dict, meta: dict) -> PurchaseVoucher:
     """Voucher from the printed figures and the approved Tally side. Raises VoucherError (first problem)."""
-    blocks = [w for w in side_warnings(bill, side, L, {k: value(profile, k) for k in ("state_code",)})
+    blocks = [w for w in side_warnings(bill, side, L, firm_of(profile))
               if w["severity"] == "block"]
     if blocks:
         raise VoucherError(blocks[0]["code"], blocks[0]["msg"])
@@ -453,6 +471,10 @@ def gate(v: PurchaseVoucher, side: dict, L: dict, profile: dict, bill: dict) -> 
     host = value(profile, "tally_host") or DEFAULT_HOST
     port = int(value(profile, "tally_port") or DEFAULT_PORT)
     check_mode_calibrated(host, port, side["mode"], has_charges=bool(bill.get("charges")))
+    if goods_not_in_stock(bill, side, L) and not not_stock_confirmation(value(profile, "company_guid"), bill):
+        raise VoucherError("NOT_STOCK_UNCONFIRMED", "goods with quantities as an accounting invoice in an inventory "
+                           "company: the user has not confirmed (dashboard, once per supplier) that this supplier's "
+                           "goods are expenses/consumables, not stock")
     # The user's approved mode decides. Goods with quantities may be booked ledger-only into a ledger that does
     # NOT affect inventory (consumables, spares: user's choice, warned as GOODS_NOT_IN_STOCK before approval);
     # a ledger-only line into a ledger that affects inventory is still refused by check_mode.

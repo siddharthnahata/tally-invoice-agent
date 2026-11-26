@@ -26,6 +26,7 @@ from decimal import Decimal
 
 from .. import money
 from ..session import SessionError, short_hash, state_dir, value
+from . import caldates
 from . import masters as M
 from .calibrate import ACCOUNTING_GST_FINDING, CHARGES_NEVER_TESTED, _kv
 from .calibrate_item import ItemCalibration
@@ -36,6 +37,10 @@ from .voucher import Line, LineGst, PurchaseVoucher, VoucherError, import_xml
 GST_LEDGER = "Repairs & Maintenance @18%"            # created by the user on screen, with GST details
 NO_GST_LEDGER = "Repairs & Maintenance (no GST details)"
 NO_GST_PARENT = "Indirect Expenses"
+# a GST-ready purchase ledger with a rate but NO HSN (bills with several HSNs): created by calibrate-masters
+NO_HSN_LEDGER = "Purchase @18% (blank HSN)"
+NO_HSN_PARENT = "Purchase Accounts"
+BLANK_HSN_TID = "acc008"
 SCREEN_REFERENCE = "CAL-ACC/004"
 SAC, RATE, SUPPLY = "998719", Decimal("18"), "Services"
 TAX = {"cgst": "Input CGST", "sgst": "Input SGST"}
@@ -55,6 +60,9 @@ class AccBill:
     sgst: str
     round_off: str
     total: str
+    supply: str = SUPPLY
+    hsn: str = SAC
+    rate: Decimal = RATE
 
 
 BILLS = {
@@ -67,6 +75,9 @@ BILLS = {
     # ledger WITHOUT GST details; posted only after a ledger-sourced voucher is Included
     "acc006": AccBill("acc006", "CAL-ACC/006", "20261031", NO_GST_LEDGER, "voucher", True,
                       "10170.00", "915.30", "915.30", "-0.60", "12000.00"),
+    # blank-HSN ledger: GST from the ledger (Goods, 18 %, HSN blank); passes only if Tally reads it back Included
+    "acc008": AccBill("acc008", "CAL-ACC/008", "20261031", NO_HSN_LEDGER, "ledger", True,
+                      "10000.00", "900.00", "900.00", "0.00", "11800.00", supply="Goods", hsn="", rate=Decimal("18")),
 }
 LEDGER_TIDS = ("acc007", "acc005")      # the first that passes proves accounting-invoice GST status
 TAXABLE_ROW = "7 {tid} Tally tax analysis taxable (user)"
@@ -78,6 +89,19 @@ class AccCalibration(ItemCalibration):
         self.results_path = state_dir() / session / "calibration_acc.json"
         self.state = json.loads(self.results_path.read_text("utf-8")) if self.results_path.exists() else \
             {"session": session, "rows": [], "observations": {}}
+
+    # ---------------------------------------------------------- the voucher the user types by hand
+    def hand_entry(self) -> dict:
+        """CAL-ACC/004, typed by the user on Tally's voucher screen (accounting invoice into the GST ledger): the
+        reference `probe` checks is GST Included. Dated inside this company's calibration window."""
+        b = BILLS["acc005"]
+        return {"reference": SCREEN_REFERENCE, "date": caldates.human(self.d(b.date)),
+                "voucher_type": value(self.profile, "default_purchase_voucher_type"), "mode": "Accounting Invoice",
+                "supplier_invoice_no": SCREEN_REFERENCE, "party": self.party or "Kestrel Chemicals Pvt Ltd",
+                "lines": [f"{GST_LEDGER} {b.taxable}", f"{TAX['cgst']} {b.cgst}", f"{TAX['sgst']} {b.sgst}",
+                          f"{ROUND_OFF} {b.round_off}"],
+                "total": b.total,
+                "then": "save it, then run the `probe` step"}
 
     # ---------------------------------------------------------- 1 probe (read-only)
     def probe(self) -> bool:
@@ -93,7 +117,7 @@ class AccCalibration(ItemCalibration):
         self.row(f"1 ledger {NO_GST_LEDGER} (recorded)", "missing (created by step ledger006) or no GST details",
                  "missing" if not b else _kv({"has_details": b["has_details"], "affects_stock": b["affects_stock"]}),
                  not b or (not b["has_details"] and not b["affects_stock"]))
-        s = self._find_voucher(SCREEN_REFERENCE, BILLS["acc005"].date, "screen_acc004")
+        s = self._find_voucher(SCREEN_REFERENCE, self.d(BILLS["acc005"].date), "screen_acc004")
         bad = gst_status_problem(s[0]) if len(s) == 1 else "NOT_FOUND"
         ok &= self.row("1 screen voucher CAL-ACC/004 Included", "1 voucher, INCLUDED=Yes, UNCERTAIN=No",
                        (gst_status_text(s[0]) if len(s) == 1 else f"{len(s)} found") + (f" — {bad}" if bad else ""),
@@ -122,7 +146,7 @@ class AccCalibration(ItemCalibration):
         ro = money.round_off(b.total, b.taxable, b.cgst, b.sgst)
         if ro.severity == "block" or money.to_paise(b.round_off) != ro.paise:
             raise VoucherError("BILL_ARITH", f"{b.reference}: round-off {ro.amount} vs printed {b.round_off}")
-        gst = LineGst(b.source, "Taxable", SUPPLY, SAC, RATE, ledger=b.ledger if b.source == "ledger" else "",
+        gst = LineGst(b.source, "Taxable", b.supply, b.hsn, b.rate, ledger=b.ledger if b.source == "ledger" else "",
                       screen_fields=b.screen_fields)
         for head, amt in (("CGST", b.cgst), ("SGST/UTGST", b.sgst)):
             if money.pct(money.to_paise(b.taxable), gst.rates()[head]) != money.to_paise(amt):
@@ -132,7 +156,7 @@ class AccCalibration(ItemCalibration):
                  Line(TAX["sgst"], money.to_paise(b.sgst)), Line(ROUND_OFF, money.to_paise(b.round_off))]
         state = party["mailing_state"] or party["gst_state"] or party["place_of_supply"]
         return PurchaseVoucher(
-            date=b.date, voucher_type=value(self.profile, "default_purchase_voucher_type"), reference=b.reference,
+            date=self.d(b.date), voucher_type=value(self.profile, "default_purchase_voucher_type"), reference=b.reference,
             party_ledger=self.party, party_gstin=party["gstin"], party_state=state,
             place_of_supply=value(self.profile, "state"), total_paise=money.to_paise(b.total), lines=lines,
             narration=f"Imported by tally-invoice-agent · calibration {b.reference} (accounting invoice, GST details "
@@ -164,8 +188,8 @@ class AccCalibration(ItemCalibration):
         xml = import_xml(v, self.ts.ledger_settings(self.company), bill_has_items=False)
         self.preflight()
         period = self.ts.current_period(self.company)
-        if not (period[0] <= b.date <= period[1]):
-            raise TallyError("TALLY_PERIOD", f"Tally's current period {period} does not include {b.date}; set it "
+        if not (period[0] <= self.d(b.date) <= period[1]):
+            raise TallyError("TALLY_PERIOD", f"Tally's current period {period} does not include {self.d(b.date)}; set it "
                              "with Alt+F2")
         hits, _books = self._books_hits(v, f"precheck_{tid}")
         if hits or self._key(v) in self._posted_keys():
@@ -240,6 +264,31 @@ class AccCalibration(ItemCalibration):
         missing = [n for n in need if not any(r["test"] == n for r in rows)]
         failed = [r["test"] for r in rows if not r["pass"]]
         return {"passed": not missing and not failed, "rows": len(rows), "missing": missing, "failed": failed}
+
+    def blank_hsn(self) -> dict:
+        """Post CAL-ACC/008 into the GST-ready ledger with a rate and a blank HSN, read it back, and record
+        modes.accounting_invoice.ledger_without_hsn: passed only if the import, the line's GST details and Tally's
+        GST status (Included, not Uncertain) all check out. Until it passes, posting refuses such ledgers
+        (LEDGER_HSN_NOT_CALIBRATED) outside the test company."""
+        tid = BLANK_HSN_TID
+        self.post_acc(tid)
+        rows = [r for r in self.state["rows"] if r["test"].startswith(f"3 {tid} ")]
+        need = [f"3 {tid} import response", f"3 {tid} line GST details", f"3 {tid} Tally GST status"]
+        have = {r["test"] for r in rows}
+        missing = [n for n in need if n not in have]
+        failed = [r["test"] for r in rows if not r["pass"]]
+        passed = not missing and not failed
+        at = datetime.now().isoformat(timespec="seconds")
+        p = state_dir() / "tally_calibration.json"
+        cal = json.loads(p.read_text("utf-8"))
+        acc = cal.setdefault("modes", {}).setdefault("accounting_invoice", {"passed": cal.get("passed")})
+        rec = {"passed": passed, "at": at, "session": self.session, "evidence": BILLS[tid].reference,
+               "date": self.d(BILLS[tid].date), "ledger": NO_HSN_LEDGER, "missing": missing, "failed": failed,
+               "rule": "accounting invoice into a GST purchase ledger with a rate and HSN/SAC blank reads back GST "
+                       "Included on this Tally"}
+        acc["ledger_without_hsn"] = rec
+        p.write_text(json.dumps(cal, indent=2, ensure_ascii=False), encoding="utf-8")
+        return rec
 
     def finalize(self) -> dict:
         tried = {tid: self.result(tid) for tid in LEDGER_TIDS}

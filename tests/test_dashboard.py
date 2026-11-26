@@ -264,3 +264,16 @@ def test_will_post_as_problems():
     assert not w["balanced"] and any("UNBALANCED by 6.00" in p for p in w["problems"])
     w = ledgermap.will_post_as(bill(1, items=[{"gst_rate": "5"}, {"gst_rate": "18"}]), LEDGERS, FIRM)
     assert any("several GST rates" in p for p in w["problems"])
+
+
+def test_not_stock_answer_is_a_click_and_saved_per_supplier(dash):
+    from tia import mapping
+    from tia.session import require_locked, value
+    c, fake, sid = dash
+    assert c.req("/api/bill/S-002/not_stock", {"confirm": True}, click=False)[0] == 403    # never without a click
+    st, r = c.req("/api/bill/S-002/not_stock", {"confirm": True})
+    assert st == 200 and r["stock_treatment"]["value"] == "not_stock"
+    guid = value(require_locked(sid)[0], "company_guid")
+    assert mapping.stock_treatment(guid, "08NWKFT4719H1Z9")["bill"] == "S-002"
+    st, r = c.req("/api/bill/S-002/not_stock", {"confirm": False})
+    assert st == 200 and mapping.stock_treatment(guid, "08NWKFT4719H1Z9") is None

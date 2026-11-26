@@ -265,3 +265,18 @@ def test_buyer_gstin_different_from_seller_is_kept():
     rec = to_record(merge_document({"pages": [p]}), "S-001")
     assert rec["buyer"]["gstin"] == "08WKTPB2389Q1ZN"
     assert "BUYER_GSTIN_WAS_SELLER" not in [f["code"] for f in rec["flags"]]
+
+
+def test_layout_learned_from_a_real_ocr_scan_reads_the_next_extraction(home, tmp_path):
+    """Real OCR: the multi-page synthetic bill teaches its seller's layout; a new batch is read with it."""
+    from tia import layout
+    pdf = _pdf(tmp_path)
+    run("S1", [str(pdf)], ocr="rapid", progress=lambda _: None, check_profile=False)
+    assert (home / "state" / "S1" / "words" / "p0004.json").exists()
+    nova = json.loads((home / "state" / "S1" / "invoices.json").read_text("utf-8"))["invoices"][2]
+    r = layout.learn("S1", nova)
+    assert r["learned"] and "total" in r["fields"], r
+    s = run("S2", [str(pdf)], ocr="rapid", progress=lambda _: None, check_profile=False)
+    nova2 = json.loads((home / "state" / "S2" / "invoices.json").read_text("utf-8"))["invoices"][2]
+    assert s["invoices"] == 3 and nova2["layout"]["from_bill"] == nova["id"]
+    assert set(r["fields"]) <= set(nova2["layout"]["agreed"]) and nova2["layout"]["filled"] == []

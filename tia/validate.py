@@ -453,7 +453,8 @@ def validate_bill(b: dict, firm: dict, today: date | None = None) -> dict:
     sflags, srow = registration_status(b)
     if srow:
         rows.append(srow)
-    vflags = required(b) + arithmetic(b) + fflags + holder_types(b) + sflags
+    from .layout import flags as layout_flags
+    vflags = required(b) + arithmetic(b) + fflags + holder_types(b) + sflags + layout_flags(b)
     sugg += b.pop("_repair_suggestions", [])
     # extraction-time GSTIN warnings are superseded by the Firm Check rows
     superseded = {"BUYER_GSTIN_UNREADABLE"} if any(f["code"].startswith("BUYER_GSTIN") for f in fflags) else set()

@@ -37,6 +37,7 @@ from ..session import SessionError, short_hash, state_dir, value
 from . import masters as M
 from .calibrate import CHARGES_NEVER_TESTED, Calibration, _kv  # noqa: F401 (re-exported)
 from .dupcheck import month_end, _d, _s
+from . import caldates
 from .export import TallyError, TallySession, name_of, t
 from .verify import GST_STATUS_MESSAGES, gst_status_problem, gst_status_text
 from .voucher import ItemPurchaseVoucher, Line, PurchaseVoucher, StockLine, VoucherError, import_xml
@@ -132,6 +133,21 @@ class ItemCalibration(Calibration):
                                f"{self.company!r} is not the calibration test company "
                                f"({cal.get('test_company')!r}); item calibration refuses any other company")
 
+    # ---------------------------------------------------------- the voucher the user types by hand
+    def hand_entry(self) -> dict:
+        """CAL-ITEM/004, typed by the user on Tally's voucher screen: the reference the `charges` step compares
+        with. Same figures as CAL-ITEM/002/005, dated inside this company's calibration window."""
+        b = BILLS["item005"]
+        return {"reference": SCREEN_REFERENCE, "date": caldates.human(self.d(b.date)),
+                "voucher_type": value(self.profile, "default_purchase_voucher_type"), "mode": "Item Invoice",
+                "supplier_invoice_no": SCREEN_REFERENCE, "party": self.party or "Kestrel Chemicals Pvt Ltd",
+                "lines": [f"{ITEM}: {b.qty} MT @ {b.rate}, discount {b.discount_pct} %, godown {GODOWN}, "
+                          f"purchase ledger {PURCHASE_LEDGER} = {b.item_value}",
+                          f"{FREIGHT_LEDGER} {b.freight}", f"{TAX['cgst']} {b.cgst}", f"{TAX['sgst']} {b.sgst}",
+                          f"{ROUND_OFF} {b.round_off}"],
+                "total": b.total,
+                "then": "save it, then run the `charges` step"}
+
     # ---------------------------------------------------------- 1 probe (read-only)
     def probe(self) -> bool:
         info = self.preflight()
@@ -224,7 +240,7 @@ class ItemCalibration(Calibration):
                           PURCHASE_LEDGER, Decimal(b.discount_pct) if b.discount_pct else None, 3)
         state = party["mailing_state"] or party["gst_state"] or party["place_of_supply"]
         return ItemPurchaseVoucher(
-            date=b.date, voucher_type=value(self.profile, "default_purchase_voucher_type"), reference=b.reference,
+            date=self.d(b.date), voucher_type=value(self.profile, "default_purchase_voucher_type"), reference=b.reference,
             party_ledger=self.party, party_gstin=party["gstin"], party_state=state,
             place_of_supply=value(self.profile, "state"), total_paise=money.to_paise(b.total), lines=lines,
             narration=f"Imported by tally-invoice-agent · calibration {b.reference} (item invoice) · "
@@ -258,8 +274,8 @@ class ItemCalibration(Calibration):
         xml = import_xml(v, ls, bill_has_items=True)   # refuses before anything is sent
         self.preflight()
         period = self.ts.current_period(self.company)
-        if not (period[0] <= b.date <= period[1]):
-            raise TallyError("TALLY_PERIOD", f"Tally's current period {period} does not include {b.date}; set it "
+        if not (period[0] <= self.d(b.date) <= period[1]):
+            raise TallyError("TALLY_PERIOD", f"Tally's current period {period} does not include {self.d(b.date)}; set it "
                              "with Alt+F2 so the stock summary covers the voucher")
         hits, _books = self._books_hits(v, f"precheck_{tid}")
         if hits or self._key(v) in self._posted_keys():
@@ -406,7 +422,7 @@ class ItemCalibration(Calibration):
         b = BILLS["item001"]
         v_item = self.item_voucher(b, party)
         ledger_only = PurchaseVoucher(
-            date=b.date, voucher_type=v_item.voucher_type, reference="CAL-ITEM/NEG", party_ledger=self.party,
+            date=self.d(b.date), voucher_type=v_item.voucher_type, reference="CAL-ITEM/NEG", party_ledger=self.party,
             party_gstin=v_item.party_gstin, party_state=v_item.party_state, place_of_supply=v_item.place_of_supply,
             total_paise=v_item.total_paise, lines=[Line(PURCHASE_LEDGER, v_item.stock[0].amount_paise)] + v_item.lines,
             narration="calibration negative test (must never reach Tally)")
@@ -429,7 +445,7 @@ class ItemCalibration(Calibration):
         ok &= self.row(f"5 ledger-only into {PURCHASE_LEDGER} (affects inventory)", "refused LEDGER_AFFECTS_STOCK",
                        refused2.code if refused2 else "NOT refused",
                        bool(refused2) and refused2.code == "LEDGER_AFFECTS_STOCK")
-        d = _d(b.date)
+        d = _d(self.d(b.date))
         books = [x for x in self.ts.purchase_vouchers(self.company, _s(d.replace(day=1)), _s(month_end(d)),
                                                       slug="negative_books") if x["reference"] == "CAL-ITEM/NEG"]
         ok &= self.row("5 nothing in the books", "no voucher CAL-ITEM/NEG", f"{len(books)} found", not books)
@@ -439,7 +455,7 @@ class ItemCalibration(Calibration):
     def snapshot_other(self, company: str, slug: str) -> dict:
         """READ-ONLY on another company: everything a stray import would change. Company names are
         never written to the results (real client companies)."""
-        d = _d(BILLS["item003"].date)
+        d = _d(self.d(BILLS["item003"].date))
         frm, to = _s(d.replace(day=1)), _s(month_end(d))
         period = self.ts.current_period(company)
         vs = self.ts.purchase_vouchers(company, frm, to, slug=f"{slug}_vouchers")
@@ -448,7 +464,7 @@ class ItemCalibration(Calibration):
         alt = self.ts.export(f"{slug}_alter_ids", "Company Alter Ids", "Company", company=company,
                              fetch=["NAME", "ALTVCHID", "ALTMSTID"])
         a = next((o for o in alt if name_of(o) == company), None)
-        return {"period": list(period), "period_covers_bill": period[0] <= BILLS["item003"].date <= period[1],
+        return {"period": list(period), "period_covers_bill": period[0] <= self.d(BILLS["item003"].date) <= period[1],
                 "served_dates_in_window": all(frm <= x["date"] <= to for x in vs),
                 "purchase_vouchers_oct": len(vs), "cal_refs": sorted(x["reference"] for x in vs
                                                                      if x["reference"].upper().startswith("CAL-")),
@@ -475,7 +491,7 @@ class ItemCalibration(Calibration):
         self.observe("multi_after", {f"other{i}": s for i, s in enumerate(after.values())})
         for i, c in enumerate(others):  # company names are not written to the results file
             b_, a_ = before[c], after[c]
-            ok &= self.row(f"6 other company #{i + 1} re-export valid", "period covers 27-Oct-2026, dates in window",
+            ok &= self.row(f"6 other company #{i + 1} re-export valid", f"period covers {caldates.human(self.d(BILLS['item003'].date))}, dates in window",
                            f"period {a_['period']}, dates in window {a_['served_dates_in_window']}",
                            a_["period_covers_bill"] and a_["served_dates_in_window"])
             changed = sorted(k for k in a_ if a_[k] != b_[k])
@@ -494,12 +510,12 @@ class ItemCalibration(Calibration):
     def charges(self) -> bool:
         """Post CAL-ITEM/005 (same figures as 002) with the freight line's GST appropriation, then compare it with
         CAL-ITEM/004, which the user entered on Tally's screen: same appropriation fields, same GST status."""
-        screen = self._find_voucher(SCREEN_REFERENCE, BILLS["item005"].date, "screen_004")
+        screen = self._find_voucher(SCREEN_REFERENCE, self.d(BILLS["item005"].date), "screen_004")
         if not self.row("7 screen voucher CAL-ITEM/004 present", "1 voucher, entered by the user on screen",
                         f"{len(screen)} found", len(screen) == 1):
             return False
         ok = self.post_item("item005")
-        got = self._find_voucher(BILLS["item005"].reference, BILLS["item005"].date, "compare_005")
+        got = self._find_voucher(BILLS["item005"].reference, self.d(BILLS["item005"].date), "compare_005")
         if len(got) != 1:
             return self.row("7 item005 re-export", "1 voucher", f"{len(got)} found", False)
         a, b = screen[0], got[0]
@@ -521,7 +537,7 @@ class ItemCalibration(Calibration):
             "screen": {"appropriation": charge_fields(a), "vat_exp": vat_exp(a), "gst_status": a["gst_status"]},
             "import": {"appropriation": charge_fields(b), "vat_exp": vat_exp(b), "gst_status": b["gst_status"]}})
         for ref in NO_CHARGES_REFERENCES:
-            v = self._find_voucher(ref, BILLS["item005"].date, f"gst_status_{ref[-3:]}")
+            v = self._find_voucher(ref, self.d(BILLS["item005"].date), f"gst_status_{ref[-3:]}")
             bad = gst_status_problem(v[0]) if len(v) == 1 else "NOT_FOUND"
             self.row(f"8 GST status {ref} (item invoice, no charges)", "INCLUDED=Yes, UNCERTAIN=No",
                      (gst_status_text(v[0]) if len(v) == 1 else f"{len(v)} found") + (f" — {bad}" if bad else ""),

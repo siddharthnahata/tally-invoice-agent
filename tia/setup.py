@@ -207,9 +207,13 @@ def check_test_company(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> tu
         elif not (m.get("gst_status") or {}).get("passed"):
             todo.append(f"{mode}: GST status 'Included' not proven yet ({cmd})")
     extra = {"test_company": c.get("test_company"), "test_company_guid": c.get("test_company_guid")}
+    nohsn = ((modes.get("accounting_invoice") or {}).get("ledger_without_hsn") or {}).get("passed")
+    extra["blank_hsn_ledgers"] = bool(nohsn)
     if todo:
         return "pending", "; ".join(todo), extra
-    return "done", f"both modes calibrated on test company {c.get('test_company')!r}", extra
+    return "done", (f"both modes calibrated on test company {c.get('test_company')!r}; purchase ledgers with blank "
+                    "HSN: " + ("proven" if nohsn else "not proven yet, such bills are refused "
+                               "(optional: `tia tally calibrate-acc --step blank-hsn`)")), extra
 
 
 def check_gstp() -> tuple[str, str, dict]:

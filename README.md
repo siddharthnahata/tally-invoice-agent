@@ -18,8 +18,11 @@ before anything is posted.
 3. **You review, one bill per screen.** A local web page shows the scan next to the values. Highlighted values
    came from the AI or were proposed automatically: check them against the scan, change anything with a click,
    then **Approve** (A) or **Reject** (R). Only your click approves a bill; the AI cannot.
+   After you approve a supplier's first bill, tia remembers where that supplier prints the invoice number, date
+   and totals, and reads its later bills there too ("Read using saved layout from …").
 4. **Chooses the Tally side.** Supplier ledger, purchase ledger, tax ledgers, stock items and godowns are
-   proposed from your company's own past entries, and you confirm them.
+   proposed from your company's own past entries, and you confirm them. If you book a supplier's goods as
+   expenses rather than stock, you confirm that once for that supplier.
 5. **Posts to Tally only when you say "post"**, and asks once more ("Post N vouchers to <Company>? (yes/no)").
    After posting it reads every voucher back from Tally and checks amounts, tax split, GST status and stock.
 6. **Reports.** An Excel workbook of what was read, changed, overridden and posted, plus an audit log.
@@ -63,7 +66,8 @@ voucher, and the Stock Summary.**
 ## Data privacy
 
 - **All data stays on your machine.** Scans, extracted bills, review decisions (`state/`), reports (`out/`) and
-  the Tally request log (`logs/`) are local folders and are excluded from git.
+  the Tally request log (`logs/`) are local folders and are excluded from git. Saved supplier layouts
+  (`state/layouts.json`) and supplier ledger choices (`state/mappings/`) stay there too.
 - **The review page is local only:** it listens on 127.0.0.1 with a random token in the link; nobody else on
   your network can open it.
 - **Scan images are read by Claude, which means they are sent to Anthropic.** If a client's policy does not
@@ -88,7 +92,10 @@ qualified person.
 - **Ledgers with GST switched off are refused** for accounting invoices (the GST would fall outside your
   returns): choose a ledger with GST details, or update the ledger in Tally first.
 - Also refused for now: freight/charges in accounting-invoice mode, cost-centre allocation, and ledgers that
-  take their GST rate "as per company/group".
+  take their GST rate "as per company/group". Purchase ledgers with a blank HSN are refused until the optional
+  blank-HSN calibration step has passed on your Tally.
+- Creating the calibration masters (unit, godown, stock item) on the test company has been tested against a
+  simulated Tally only; if your Tally rejects one, create it by hand as the list shows and run the step again.
 
 ## Reporting a problem
 

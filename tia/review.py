@@ -60,14 +60,18 @@ def needs(b: dict) -> list[dict]:
     ov = b.get("overrides") or {}
     for f in b.get("flags", []):
         if f.get("severity") in ("warn", "block") and f["code"] not in ov:
-            for field in FLAG_FIELDS.get(f["code"], []):
+            for field in FLAG_FIELDS.get(f["code"]) or ([f["field"]] if f.get("field") else []):
                 why.setdefault(field, []).append(f["code"])
     if any(f["code"] == "HANDWRITTEN" for f in b.get("flags", [])):
         for field in CORE:
             why.setdefault(field, []).append("HANDWRITTEN")
+    from .layout import agreed_now
+    by_layout = agreed_now(b)   # read the same at the supplier's saved positions: the AI checks flagged fields only
     for r in b.get("triage_reasons") or []:
         if r.startswith("unconfirmed:"):
             k = r.split(":", 1)[1]
+            if k in by_layout:
+                continue
             for field in UNCONFIRMED_FIELDS.get(k, [k]):
                 why.setdefault(field, []).append("not confirmed by a second reading")
     for field in ("invoice_no", "invoice_date", "taxable_total", "total", "seller.gstin", "buyer.gstin"):

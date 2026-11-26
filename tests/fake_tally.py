@@ -47,6 +47,7 @@ class FakeTally:
         # inventory (item-invoice mode): name -> {unit, hsn, opening (qty Decimal), opening_value}
         self.stock_items: dict[str, dict] = {}
         self.units: dict[str, int] = {"MT": 3, "Nos": 0}
+        self.unit_uqc: dict[str, str] = {"MT": "MTS-METRIC TON", "Nos": "NOS-NUMBERS"}
         self.requests: list[str] = []
         self.imports: list[str] = []
         fake = self
@@ -107,7 +108,9 @@ class FakeTally:
             return ENV.format("".join(self.stock_xml(n, s) for n, s in self.stock_items.items()))
         if obj_type == "Unit":
             return ENV.format("".join(f'<UNIT NAME="{e(n)}"><NAME>{e(n)}</NAME><ORIGINALNAME>{e(n)}</ORIGINALNAME>'
-                                      f'<ISSIMPLEUNIT>Yes</ISSIMPLEUNIT><DECIMALPLACES> {d}</DECIMALPLACES></UNIT>'
+                                      f'<ISSIMPLEUNIT>Yes</ISSIMPLEUNIT><DECIMALPLACES> {d}</DECIMALPLACES>'
+                                      f'<REPORTINGUQCDETAILS.LIST><REPORTINGUQCNAME>{e(self.unit_uqc.get(n, ""))}'
+                                      '</REPORTINGUQCNAME></REPORTINGUQCDETAILS.LIST></UNIT>'
                                       for n, d in self.units.items()))
         if obj_type == "Godown":
             return ENV.format("".join(f'<GODOWN NAME="{e(g)}"><PARENT/></GODOWN>'
@@ -163,6 +166,10 @@ class FakeTally:
         return (f'<STOCKITEM NAME="{e(name)}"><PARENT/><BASEUNITS>{e(unit)}</BASEUNITS>'
                 '<GSTAPPLICABLE>&#4; Applicable</GSTAPPLICABLE>'
                 f'<HSNDETAILS.LIST><HSNCODE>{s.get("hsn", "")}</HSNCODE></HSNDETAILS.LIST>'
+                + ("<GSTDETAILS.LIST><STATEWISEDETAILS.LIST>" + "".join(
+                    f"<RATEDETAILS.LIST><GSTRATEDUTYHEAD>{e(h)}</GSTRATEDUTYHEAD><GSTRATE>{r}</GSTRATE>"
+                    "</RATEDETAILS.LIST>" for h, r in s["rates"].items()) + "</STATEWISEDETAILS.LIST></GSTDETAILS.LIST>"
+                   if s.get("rates") else "") +
                 f'<CLOSINGBALANCE>{closing}</CLOSINGBALANCE><CLOSINGVALUE>{cval}</CLOSINGVALUE></STOCKITEM>')
 
     def ledger_xml(self, name: str, l: dict, with_balance: bool) -> str:
@@ -195,7 +202,7 @@ class FakeTally:
         all_lines = v["lines"] + [{"ledger": k, "dp": "Yes", "amount": f"{a:.2f}"} for k, a in purch.items()]
         lines = "".join(f'<{tag}><LEDGERNAME>{e(l["ledger"])}</LEDGERNAME>'
                         f'<ISDEEMEDPOSITIVE>{l["dp"]}</ISDEEMEDPOSITIVE><AMOUNT>{l["amount"]}</AMOUNT>'
-                        f'</{tag}>' for l in all_lines)
+                        f'{l.get("gst_xml", "")}</{tag}>' for l in all_lines)
         lines += "".join(
             f'<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>{e(i["item"])}</STOCKITEMNAME><ISDEEMEDPOSITIVE>Yes'
             f'</ISDEEMEDPOSITIVE><RATE>{e(i["rate"])}</RATE><DISCOUNT>{i["discount"]}</DISCOUNT>'
@@ -227,6 +234,34 @@ class FakeTally:
         if company not in [c["name"] for c in self.companies]:
             return f"<RESPONSE><LINEERROR>Could not set SVCurrentCompany to {e(company)}</LINEERROR></RESPONSE>"
         created, errors, line_errors = 0, 0, []
+        comp = next(c for c in self.companies if c["name"] == company)
+        for u in root.iter("UNIT"):
+            name = u.get("NAME")
+            if name in self.units:
+                errors += 1
+                line_errors.append(f"Unit '{name}' already exists")
+                continue
+            self.units[name] = int(u.findtext("DECIMALPLACES") or 0)
+            self.unit_uqc[name] = u.findtext("REPORTINGUQCDETAILS.LIST/REPORTINGUQCNAME") or ""
+            created += 1
+        for g in root.iter("GODOWN"):
+            gd = comp.setdefault("godowns", ["Main Location"])
+            if g.get("NAME") in gd:
+                errors += 1
+                line_errors.append(f"Godown '{g.get('NAME')}' already exists")
+                continue
+            gd.append(g.get("NAME"))
+            created += 1
+        for si in root.iter("STOCKITEM"):
+            name = si.get("NAME")
+            if name in self.stock_items or si.findtext("BASEUNITS") not in self.units:
+                errors += 1
+                line_errors.append(f"Stock Item '{name}': exists or unit missing")
+                continue
+            self.stock_items[name] = {"unit": si.findtext("BASEUNITS"), "hsn": si.findtext("HSNDETAILS.LIST/HSNCODE"),
+                                      "rates": {r.findtext("GSTRATEDUTYHEAD"): r.findtext("GSTRATE")
+                                                for r in si.iter("RATEDETAILS.LIST")}}
+            created += 1
         for led in root.iter("LEDGER"):
             name = led.get("NAME")
             if name in self.ledgers:
@@ -248,8 +283,12 @@ class FakeTally:
                                                 "HSNDETAILS.LIST"))}
             created += 1
         for v in root.iter("VOUCHER"):
+            gst_tags = ("GSTOVRDNTAXABILITY", "GSTOVRDNTYPEOFSUPPLY", "GSTHSNNAME", "GSTSOURCETYPE",
+                        "GSTRATEINFERAPPLICABILITY", "RATEDETAILS.LIST")
             lines = [{"ledger": l.findtext("LEDGERNAME"), "dp": l.findtext("ISDEEMEDPOSITIVE"),
-                      "amount": l.findtext("AMOUNT")} for l in v.findall("LEDGERENTRIES.LIST")]
+                      "amount": l.findtext("AMOUNT"),     # a line's GST details are stored as sent (live: same)
+                      "gst_xml": "".join(ET.tostring(c, encoding="unicode") for c in l if c.tag in gst_tags)}
+                     for l in v.findall("LEDGERENTRIES.LIST")]
             inv = []
             for i in v.findall("ALLINVENTORYENTRIES.LIST"):
                 q = i.findtext("BILLEDQTY")

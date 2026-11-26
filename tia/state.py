@@ -329,7 +329,21 @@ class State:
                 "confirmed": {"ai_values": confirmed, **({"tally_side": tally} if tally is not None else {})}})
             data["review"]["event_id"] = eid
             self._save(bill_id, data, bump=False)
-            return {"bill": bill_id, "status": "approved", "event_id": eid}
+        out = {"bill": bill_id, "status": "approved", "event_id": eid}
+        if via == "dashboard":       # reviewed on its own: the seller's first such bill teaches its layout
+            out["layout"] = self._learn_layout(data)
+        return out
+
+    def _learn_layout(self, data: dict) -> dict:
+        try:
+            from . import layout
+            r = layout.learn(self.session, data)
+        except Exception as e:  # noqa: BLE001  learning a layout never breaks an approval
+            r = {"learned": False, "why": f"error: {e}"}
+        if r.get("learned"):
+            with self.tx():
+                self._event("system", "layout_learned", data["id"], r)
+        return r
 
     def reject(self, bill_id: str, rev: int, *, actor: str, note: str, via: str = "dashboard") -> dict:
         self._require_user(actor, "reject a bill")
@@ -626,6 +640,29 @@ class State:
             return {"suggestion": sid, "status": "rejected", "bill": s["bill_id"]}
 
     # ------------------------------------------------------------ help / checks / log
+
+    def set_not_stock(self, bill_id: str, *, confirm: bool, actor: str) -> dict:
+        """The user's one-time answer, per supplier and company: this supplier's goods are expenses/consumables,
+        not stock (an accounting invoice in an inventory company). Stored in the per-company mapping; later
+        bills from the supplier reuse it. Only a dashboard click (actor user) sets or withdraws it."""
+        self._require_user(actor, "confirm that a supplier's goods are not stock")
+        from . import gstin as G
+        from . import mapping
+        b = self.bill(bill_id)
+        g = G.normalize((b.get("seller") or {}).get("gstin") or "")
+        if not G.is_valid(g):
+            raise StateError("SELLER_GSTIN_INVALID", "the bill's seller GSTIN must be valid first")
+        if not self.firm:
+            raise StateError("SESSION_NOT_LOCKED", "the session's firm profile is not locked")
+        rec = {"value": "not_stock", "confirmed_by": "user", "at": _now(), "session": self.session,
+               "bill": bill_id, "invoice_no": b.get("invoice_no"),
+               "text": "these are expenses/consumables, not stock"} if confirm else None
+        mapping.set_stock_treatment(self.firm["company_guid"], self.firm["company_name"], g,
+                                    (b.get("seller") or {}).get("name"), rec)
+        with self.tx():
+            eid = self._event(actor, "supplier_not_stock_confirmed" if confirm else "supplier_not_stock_withdrawn",
+                              bill_id, {"seller_gstin": g, "company_guid": self.firm["company_guid"]})
+        return {"supplier": g, "stock_treatment": rec, "event_id": eid}
 
     def help_requested(self, bill_id: str | None, context: dict) -> dict:
         with self.tx():

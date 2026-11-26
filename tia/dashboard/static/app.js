@@ -330,6 +330,10 @@ function renderBill() {
 }
 
 // ---- fields
+function fmtDay(iso) {
+  const d = new Date(String(iso || "").slice(0, 10) + "T00:00:00");
+  return isNaN(d) ? String(iso || "") : d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+}
 function aiTitle(b, k) {
   const n = (b.ai_notes || {})[k];
   return n ? `Filled in by the AI${n.source === "agent_vision" ? " from the scan" : n.source === "mapping" ? " from this supplier's past bills" : ""}: ${n.reason}` : "Filled in by the AI";
@@ -430,8 +434,14 @@ function strip(b, T, blockers) {
     items.push(`<div class="w ${blk ? "block" : "warn"}"><span>${blk ? "✗" : "!"}</span><div>${esc(plain(f))}</div>
       <div class="acts">${blk && b.status !== "posted" ? `<a data-override="${esc(f.code)}">Override…</a>` : ""}<a data-ask="${i}">Ask AI</a></div></div>`);
   });
-  T.warnings.forEach((w, i) => items.push(`<div class="w ${w.severity === "block" ? "block" : "warn"}"><span>${w.severity === "block" ? "✗" : "!"}</span>
-    <div>${esc(PLAIN[w.code] || cap(w.msg))}</div><div class="acts"><a data-askw="${i}">Ask AI</a></div></div>`));
+  T.warnings.forEach((w, i) => {
+    // once per supplier: "these are expenses/consumables, not stock" (stored for this company; later bills reuse it)
+    const ns = w.code === "GOODS_NOT_IN_STOCK" && b.status !== "posted" && b.status !== "approved"
+      ? (w.severity === "block" ? `<button class="btn small primary" data-notstock="1">These are expenses/consumables, not stock</button>`
+        : `<a data-notstock="0">Undo for this supplier</a>`) : "";
+    items.push(`<div class="w ${w.severity === "block" ? "block" : "warn"}"><span>${w.severity === "block" ? "✗" : "!"}</span>
+    <div>${esc(w.code === "GOODS_NOT_IN_STOCK" ? cap(w.msg) : (PLAIN[w.code] || cap(w.msg)))}</div><div class="acts">${ns}<a data-askw="${i}">Ask AI</a></div></div>`);
+  });
   if (b.post) {
     const p = b.post;
     items.unshift(p.status === "posted" ? `<div class="w ok"><span>✓</span><div>Posted to Tally${p.readback && !p.readback.ok ? ", but the read-back found problems: " + esc(p.readback.problems.join("; ")) : " and read back correctly"}.</div></div>`
@@ -517,7 +527,8 @@ function reviewHtml() {
     </div>
     <div class="rv-form">
       ${strip(b, T, blockers)}
-      <div class="sec"><h3>Seller</h3><div class="fgrid">${fld(b, "seller.name", "Name")}${fld(b, "seller.gstin", "GSTIN")}</div></div>
+      <div class="sec"><h3>Seller</h3><div class="fgrid">${fld(b, "seller.name", "Name")}${fld(b, "seller.gstin", "GSTIN")}</div>
+        ${b.layout ? `<div class="muted" title="Positions learned from bill ${esc(b.layout.from_bill || "")}; fields read the same there need no second look by the AI. A layout reading is never an approval.">Read using saved layout from ${esc(fmtDay(b.layout.learned_at))}</div>` : ""}</div>
       ${buyerTrouble ? `<div class="sec"><h3>Buyer</h3><div class="fgrid">${fld(b, "buyer.name", "Name")}${fld(b, "buyer.gstin", "GSTIN")}</div></div>` : ""}
       <div class="sec"><h3>Invoice</h3><div class="fgrid">${fld(b, "invoice_no", "Invoice no")}${fld(b, "invoice_date", "Date")}</div></div>
       <div class="sec"><h3>Items</h3>${linesTable(b, "items", ITEM_COLS)}</div>
@@ -642,6 +653,8 @@ document.addEventListener("click", async (ev) => {
   if (t.dataset.savecc) return saveTally("cost_centre", $("#ccedit").value.trim() || null);
   if (t.dataset.sugg) return act(`/api/suggestion/${t.dataset.sugg}`, { rev: b.rev, accept: t.dataset.accept === "1" }, t.dataset.accept === "1" ? "Used" : "Dismissed");
   if (t.dataset.ask !== undefined) { const f = b.flags[+t.dataset.ask]; return askAI(b.id, { code: f.code, severity: f.severity, msg: f.msg, page: f.page, invoice_no: b.invoice_no, rev: b.rev }); }
+  if (t.dataset.notstock !== undefined) return act(`/api/bill/${b.id}/not_stock`, { confirm: t.dataset.notstock === "1" },
+    t.dataset.notstock === "1" ? "Saved for this supplier: expenses/consumables, not stock" : "Withdrawn for this supplier");
   if (t.dataset.askw !== undefined) { const w = S.bill.tally.warnings[+t.dataset.askw]; return askAI(b.id, { code: w.code, severity: w.severity, msg: w.msg, topic: "tally side", invoice_no: b.invoice_no, rev: b.rev }); }
 });
 // window.prompt is a blocking dialog; kept for reject / override notes only, on explicit user clicks.

@@ -19,6 +19,7 @@ from pathlib import Path
 from .. import gstin as G
 from .. import money
 from ..session import SessionError, firm_in_tally, require_locked, short_hash, state_dir, value
+from . import caldates
 from . import masters as M
 from .dupcheck import fetch_books, find_duplicates, month_end, _d, _s
 from .export import TallyError, TallySession
@@ -112,6 +113,18 @@ class Calibration:
         self.results_path = state_dir() / session / "calibration.json"
         self.state = json.loads(self.results_path.read_text("utf-8")) if self.results_path.exists() else \
             {"session": session, "rows": [], "observations": {}}
+        self._window: tuple[str, str] | None = None
+
+    # ---------------------------------------------------------- dates inside Tally's current period
+    @property
+    def window(self) -> tuple[str, str]:
+        if getattr(self, "_window", None) is None:
+            self._window = caldates.for_company(self.ts, self.company, self.guid)
+        return self._window
+
+    def d(self, template: str) -> str:
+        """The voucher date for a template date of BILLS (see caldates)."""
+        return caldates.actual(template, self.window)
 
     # ---------------------------------------------------------- bookkeeping
     def row(self, test: str, expected: str, actual: str, passed: bool, **detail) -> bool:
@@ -187,7 +200,7 @@ class Calibration:
                  Line("Input SGST", money.to_paise(sgst)), Line("Input IGST", money.to_paise(igst)),
                  Line("Round Off", ro.paise)]
         return PurchaseVoucher(
-            date=dt, voucher_type=value(self.profile, "default_purchase_voucher_type"), reference=ref,
+            date=self.d(dt), voucher_type=value(self.profile, "default_purchase_voucher_type"), reference=ref,
             party_ledger=party, party_gstin=pgstin, party_state=pstate,
             place_of_supply=value(self.profile, "state"), total_paise=ro.total, lines=lines,
             narration=f"Imported by tally-invoice-agent · calibration test {tid} ({desc}) · "
@@ -322,16 +335,16 @@ class Calibration:
         missing = "TIA Calibration Missing Ledger"
         if missing in self.ts.ledgers(self.company):
             raise SessionError("CALIBRATION_STATE", f"ledger {missing!r} unexpectedly exists")
-        v = PurchaseVoucher(date="20261031", voucher_type=value(self.profile, "default_purchase_voucher_type"),
+        v = PurchaseVoucher(date=self.d("20261031"), voucher_type=value(self.profile, "default_purchase_voucher_type"),
                             reference="CAL-ERR/001", party_ledger="Kestrel Chemicals Pvt Ltd",
                             party_gstin="08CRLCA7343Q1ZX", party_state="Rajasthan",
                             place_of_supply=value(self.profile, "state"), total_paise=10000,
                             lines=[Line(missing, 10000)],
                             narration=f"calibration error example · firm {short_hash(self.meta)}")
-        before = self.ts.purchase_vouchers(self.company, "20261001", "20261031", slug="error_before")
+        before = self.ts.purchase_vouchers(self.company, *self.window, slug="error_before")
         r = self._import("error_example", "Vouchers", v.to_xml())
         self.observe("import_response_error_example", r)
-        after = self.ts.purchase_vouchers(self.company, "20261001", "20261031", slug="error_after")
+        after = self.ts.purchase_vouchers(self.company, *self.window, slug="error_after")
         # ERRORS is recorded but not asserted: live Tally returned ERRORS=0 alongside a LINEERROR.
         return self.row("6 error example (missing ledger)",
                         "rejected: CREATED=0, LINEERROR present, parser ok=False, no voucher created",
@@ -358,11 +371,11 @@ class Calibration:
         v = self.voucher(BILLS[0])
         self.preflight()
         period = self.ts.current_period(self.company)
-        # Diagnostic: what does Tally return for October when the period excludes it?
-        oct_raw = self.ts.purchase_vouchers(self.company, "20261001", "20261031", slug="period_diag_oct")
+        # Diagnostic: what does Tally return for the calibration window when the period excludes it?
+        oct_raw = self.ts.purchase_vouchers(self.company, *self.window, slug="period_diag_window")
         self.observe("period_trap_diagnostic", {
             "current_period": period,
-            "asked_for": "20261001..20261031",
+            "asked_for": "..".join(self.window),
             "returned": len(oct_raw),
             "returned_dates": sorted({x["date"] for x in oct_raw})})
         try:

@@ -28,7 +28,11 @@ the last 20 events. Answer from that; read one bill with `tia state bill --sessi
 - **Never post unless the user says "post"** in chat, and then answers yes to
   "Post N vouchers to <Company>? (yes/no)". Only then run `tia tally post --session <S> --confirm`.
 - **Never create a ledger/master** without showing the list and getting a yes (`tia tally masters` first, then
-  `--confirm`). Never create stock items or godowns; never delete or alter existing vouchers.
+  `--confirm`). Never create stock items, units or godowns in a real company (the only exception: the calibration
+  masters on the **test** company, `tia tally calibrate-masters`, after showing the list and a yes); never delete
+  or alter existing vouchers.
+- **Never answer a supplier's stock question yourself.** "These are expenses/consumables, not stock"
+  (`GOODS_NOT_IN_STOCK`) is the user's click in the dashboard, once per supplier and company.
 - **Never modify this tool**: no code, no files under `state/` or `logs/`, no calibration files, no retries of a
   post. If a command fails, look the code up in the error table below, tell the user, and stop there.
 - Calibration (`tia tally calibrate…`) writes vouchers: only on a **test company**, only when the user asks.
@@ -43,8 +47,10 @@ the last 20 events. Answer from that; read one bill with `tia state bill --sessi
 2. `tia session new --company "<name>" --id <S>`: show the draft firm profile (name, GSTIN, state, registration,
    voucher type, round-off ledger) and ask the user to confirm it. Then `tia session lock --session <S> --confirm`.
 3. **Calibration.** If `state/tally_calibration.json` is missing for this Tally host:port, stop: calibration runs
-   on a test company (`tia tally calibrate --session <S> --confirm`, then `--step period` after the user moves
-   the period with Alt+F2). Posting refuses until it has passed.
+   on a test company, as in `SETUP_FOR_AI.md` step 4 (`tia tally calibrate-masters` → list → yes → `--confirm`;
+   `tia tally calibrate --session <S> --confirm`, then `--step period` after the user moves the period with Alt+F2
+   away from `dates.window`; the hand-typed reference vouchers come from `--step guide`). Calibration vouchers are
+   dated inside the test company's current period. Posting refuses until it has passed.
 4. `tia extract --session <S> <files or folder>` (add `--offline` if the user says scans must not leave the
    machine). Then `tia dashboard --session <S>` and give the user the URL it prints.
 5. `tia tally lists --session <S>`: loads ledgers, stock items, godowns and voucher types for the dashboard's
@@ -90,6 +96,12 @@ the last 20 events. Answer from that; read one bill with `tia state bill --sessi
    - One pending suggestion per field; `--replace` supersedes your own earlier one.
 4. A pre-fill never approves. Validation re-runs after each one. Tell the user what you filled in, what you could
    not read, and give the dashboard URL. An AI value never counts as the second, independent reading for auto_ok.
+5. **Saved supplier layouts.** After the user approves a supplier's first bill on its own, tia saves where that
+   supplier prints invoice no, date and totals (`state/layouts.json`, local only; `tia layout list`). Later bills
+   of that supplier are read there too: fields that agree drop out of `need`; the rest come with
+   `LAYOUT_OCR_DIFFER` / `LAYOUT_FIELD_NOT_FOUND` / `LAYOUT_FILLED` (field named in the flag). Read only those.
+   A layout reading is never a second reading and never an approval. `tia layout forget --supplier G --confirm`
+   only after the user says the saved layout is wrong.
 
 ### Ledgers: propose from precedent, cite it, ask when unsure
 
@@ -117,6 +129,10 @@ For each supplier (seller GSTIN) with bills whose Tally side is incomplete or ha
    details in Tally themselves. Freight in an item invoice goes to a ledger whose GST appropriation is set
    (`CHARGE_NOT_IN_GST_BASE` otherwise). Cost centres: posting refuses them (`COST_CENTRE_NOT_CALIBRATED`).
 6. Each bill still needs the user's Approve. A suggestion is never an approval.
+7. **Goods not into stock.** In an inventory company, goods with quantities as an accounting invoice are a ✗
+   (`GOODS_NOT_IN_STOCK`) until the user clicks "These are expenses/consumables, not stock" on that bill; the answer
+   is stored per supplier in the company mapping and reused (then shown as info). Ask the user; offer item-invoice
+   mode if the goods are stock. Never pre-fill or answer it.
 
 ### 2B results
 
@@ -186,7 +202,11 @@ meaning and the fix in plain words. Do not work around it.
 | `GSTP_ERROR` / `GSTP_NO_OUTPUT` / `GSTP_BAD_OUTPUT` / `GSTP_TIMEOUT` | gstp failed or returned an unexpected file | Report it with the log path; do not edit anything | `state/<S>/portal/gstp_*.log` |
 | `OFFLINE_SESSION` | Vision reading refused: scans must stay on this machine | The user enters values in the dashboard | `session.json` offline |
 | `USER_VALUE` | The user set this field; a pre-fill never overwrites it | Tell the user in chat what you read | `tia state bill` › field_sources |
-| `NOT_TEST_COMPANY` / `OTHER_COMPANIES_LOADED` | Calibration writes only to a test company, loaded alone | The user opens only the test company | — |
+| `NOT_TEST_COMPANY` / `OTHER_COMPANIES_LOADED` | Calibration (and calibration masters) write only to a test company, loaded alone: the recorded one, or before the first calibration one named "test" with no purchase vouchers other than CAL-/E2E- | The user opens only the test company | — |
+| `CALIBRATION_MASTERS_FAILED` | A calibration master did not read back as listed after import | Show `checks`; the user fixes it in the test company; never edit state | `tia tally calibrate-masters` › checks |
+| `LEDGER_HSN_NOT_CALIBRATED` | Accounting invoice into a purchase ledger with blank HSN, not proven on this Tally | `tia tally calibrate-acc --step blank-hsn --confirm` on the test company, or a ledger with HSN | `state/tally_calibration.json` `ledger_without_hsn` |
+| `GOODS_NOT_IN_STOCK` (✗) / `NOT_STOCK_UNCONFIRMED` | Goods with quantities as an accounting invoice in an inventory company, not confirmed as expenses/consumables for this supplier | The user clicks "These are expenses/consumables, not stock" on the bill, or switches it to item-invoice mode | `state/mappings/<GUID>.json` `stock_treatment` |
+| `LAYOUT_OCR_DIFFER` / `LAYOUT_FIELD_NOT_FOUND` / `LAYOUT_FILLED` | The supplier's saved layout reads that field differently / finds nothing / was the only reading | Read that field on the scan and suggest it (warnings, not blockers) | bill flags `field`; `tia layout list` |
 | `HAS_DECISIONS` / `EXTRACT_EXISTS` | Re-extracting would discard decisions / an extraction exists | New session, or `--force` only if the user asks and nothing is approved | `tia state summary` |
 | `INTERNAL_ERROR` | A bug in tia | Report the message; do not try to fix the code | `logs/` |
 
@@ -340,6 +360,10 @@ active on screen: the import went only to `SVCURRENTCOMPANY`; the others' ALTVCH
   blank (bills with several HSNs) reads back GST **Included** (2 vouchers, 10 and 2 HSNs). Recorded as
   `modes.accounting_invoice.ledger_without_hsn.passed`; without it the gate refuses `LEDGER_HSN_NOT_CALIBRATED`
   (except on the test company). Tally's HSN summary then lacks the bill's codes: the Tally side warns `LEDGER_HSN_BLANK`.
+- **New installs (v0.3):** calibration dates come from the test company's current period (`caldates`, stored per
+  GUID in `state/calibration_dates.json`); `tia tally calibrate-acc --step blank-hsn` (CAL-ACC/008) records
+  `ledger_without_hsn` only when read back Included. Unit/godown/stock-item master XML (`calibrate-masters`) is
+  checked against the fake Tally only, not yet against a live TallyPrime.
 - Tally exports an **empty** `<ALLINVENTORYENTRIES.LIST>` on an accounting invoice: not a stock line
   (`export.inventory_elements`). `tia tally verify` re-runs a read-back without importing.
 - Tally keeps no assessable value on the voucher. Sub-list fields need the `Method.*` FETCH form.
@@ -388,3 +412,4 @@ where that code is first written, not retrofitted later.
 | 9 | CLAUDE.md playbook, SKILL.md, MCP server | playbook + error table done; agent tools `tia tally history`, `tia mapping`, `tia portal check`, `tia 2b`; SKILL.md / MCP server later |
 | 10 | README with screenshots, Windows install guide | README (release overlay) done; screenshots later |
 | 11 | First-run onboarding: `SETUP_FOR_AI.md`, `tia setup` (9-step resumable checklist, `state/setup.json`), backup gate (`BACKUP_REQUIRED` / `BACKUP_TOO_OLD` for post and masters; test company exempt) | done |
+| 12 | v0.3: calibration dates in the test company's period, `calibrate-masters` (test company only), blank-HSN step, `--step guide`; supplier layout memory (`tia/layout.py`); one-time not-stock confirmation per supplier | done (masters XML and blank-HSN not run live yet) |

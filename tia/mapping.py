@@ -106,12 +106,32 @@ def learn(session: str, bill_id: str) -> dict:
             "file": str(path_for(guid))}
 
 
+def stock_treatment(guid: str, gstin: str) -> dict | None:
+    """The user's one-time answer for this supplier in this company: {"value": "not_stock", ...} or None."""
+    if not guid or not gstin:
+        return None
+    return ((load(guid)["suppliers"].get(G.normalize(gstin)) or {}).get("stock_treatment"))
+
+
+def set_stock_treatment(guid: str, company: str, gstin: str, seller: str | None, rec: dict | None) -> None:
+    """Written only through State.set_not_stock (a user click in the dashboard)."""
+    data = load(guid)
+    entry = data["suppliers"].setdefault(G.normalize(gstin), {"seller": seller, "fields": {}, "charges": {},
+                                                              "items": []})
+    if rec is None:
+        entry.pop("stock_treatment", None)
+    else:
+        entry["stock_treatment"] = rec
+    data["company"] = company
+    save(guid, data)
+
+
 def show(guid: str, supplier: str | None = None) -> dict:
     data = load(guid)
     if supplier:
         g = G.normalize(supplier)
         e = data["suppliers"].get(g)
-        return {"ok": True, "supplier": g, "entry": e, "known": e is not None}
+        return {"ok": True, "supplier": g, "entry": e, "known": bool(e and e.get("fields"))}
     return {"ok": True, "suppliers": {g: {"seller": e.get("seller"),
                                           "bills": len({(f["session"], f["bill"]) for x in e["fields"].values()
                                                         for f in x["from"]})}

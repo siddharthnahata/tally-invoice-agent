@@ -294,16 +294,42 @@ def test_goods_with_qty_as_accounting_invoice_into_non_stock_ledger(locked):
     s, fake, _ = locked
     _setup(fake, inventory=True)
     _calibrate(fake.port)
-    _load(s, bill(4, items=[{"desc": "cable", "hsn": "85444999", "qty": "10", "unit": "MTR", "rate": "425.80",
-                             "taxable": "4258.00", "gst_rate": "18"}]))
+    goods = [{"desc": "cable", "hsn": "85444999", "qty": "10", "unit": "MTR", "rate": "425.80",
+              "taxable": "4258.00", "gst_rate": "18"}]
+    _load(s, bill(4, items=goods), bill(5, items=goods))
     _approve(s, "S-004", mode="accounting_invoice", purchase_ledger="Electrical Goods @18%", items=[])
     profile, _ = require_locked(s)
     with State(s) as st:
         b = st.bill("S-004")
         w = posting.side_warnings(b, b["review"]["tally"], posting.stored_lists(st), posting.firm_of(profile))
-    assert [x["severity"] for x in w if x["code"] == "GOODS_NOT_IN_STOCK"] == ["warn"]
-    res = posting.post(s, confirm=True)
+    assert [x["severity"] for x in w if x["code"] == "GOODS_NOT_IN_STOCK"] == ["block"]   # first time: ✗
+    res = posting.post(s, confirm=True, only=["S-004"])       # even if approved around the dashboard: refused
+    assert res["results"]["S-004"]["code"] == "GOODS_NOT_IN_STOCK" and not fake.vouchers
+    with State(s) as st:
+        with pytest.raises(StateError) as e:                  # the AI can never answer for the user
+            st.set_not_stock("S-004", confirm=True, actor="ai")
+        assert e.value.code == "USER_ONLY"
+        r = st.set_not_stock("S-004", confirm=True, actor="user")
+        assert r["stock_treatment"]["value"] == "not_stock"
+        assert st.events(bill_id="S-004")[-1]["action"] == "supplier_not_stock_confirmed"
+    from tia import mapping
+    saved = mapping.load(value(profile, "company_guid"))["suppliers"][SELLER]["stock_treatment"]
+    assert saved["bill"] == "S-004" and saved["confirmed_by"] == "user"
+    with State(s) as st:
+        b = st.bill("S-004")
+        w = posting.side_warnings(b, b["review"]["tally"], posting.stored_lists(st), posting.firm_of(profile))
+    assert [x["severity"] for x in w if x["code"] == "GOODS_NOT_IN_STOCK"] == ["info"]
+    res = posting.post(s, confirm=True, only=["S-004"])
     assert res["ok"] and res["verified"] == 1, res
+    # a later bill from the same supplier reuses the answer: no question again
+    _approve(s, "S-005", mode="accounting_invoice", purchase_ledger="Electrical Goods @18%", items=[])
+    with State(s) as st:
+        b = st.bill("S-005")
+        w = posting.side_warnings(b, b["review"]["tally"], posting.stored_lists(st), posting.firm_of(profile))
+    assert [x["severity"] for x in w if x["code"] == "GOODS_NOT_IN_STOCK"] == ["info"]
+    # mapping learn keeps the answer
+    mapping.learn(s, "S-004")
+    assert mapping.stock_treatment(value(profile, "company_guid"), SELLER)["value"] == "not_stock"
 
 
 def test_accounting_readback_ignores_empty_inventory_tag_and_reverify_is_read_only(acc):

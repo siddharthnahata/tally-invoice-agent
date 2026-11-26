@@ -80,21 +80,15 @@ imported vouchers, GST and stock. Posting is blocked until this passes."
 
 ### 4a. The user creates the test company (you guide, they type)
 
-1. **Alt+K (Company) > Create.** Name it clearly as a test, e.g. `TIA Test Co`. State: the same state as the
-   firm they will work on. **Financial year beginning 1-Apr-2026, books beginning 1-Apr-2026** (the calibration
-   vouchers are dated October 2026).
+1. **Alt+K (Company) > Create.** Name it clearly as a test, e.g. `TIA Test Co` (the name must contain "test").
+   State: the same state as the firm they will work on. Any financial year: the calibration vouchers are dated
+   inside the company's **current period** in Tally, read when calibration starts (never after today).
 2. When asked to enable features, or later with **F11 (Features)**:
    - **Enable Goods and Services Tax (GST): Yes.** Registration: state as above, type Regular, and the same GSTIN as
      the real firm (nothing is filed from a test company).
    - **Maintain inventory: Yes.** **Maintain multiple godowns: Yes.**
-3. **Unit:** Alt+G (Go To) > Create Master > Unit. Type Simple, Symbol `MT`, Formal name `Metric Ton`,
-   UQC `MTS-METRIC TON`, **Number of decimal places 3**.
-4. **Godown:** Create Master > Godown. Name `Main`, under Primary.
-5. **Stock item:** Create Master > Stock Item. Name `Lime Stone Chips`, Units `MT`, GST applicable, HSN
-   `25210090`, taxability Taxable, **GST rate 5%** (IGST 5, CGST 2.5, SGST 2.5).
-6. **Service ledger with GST details:** Create Master > Ledger. Name `Repairs & Maintenance @18%`, under Indirect
-   Expenses, GST applicable, type of supply **Services**, SAC `998719`, rate **18%**.
-7. Load **only** the test company (close the others: F1 > Shut Company) for the first calibration run.
+3. Load **only** the test company (close the others: F1 > Shut Company) for the first calibration run.
+4. The user does **not** create units, godowns, stock items or ledgers by hand: tia lists and creates them in 4b.
 
 `tia setup check --step 4` tells you what is still missing at any point.
 
@@ -105,33 +99,49 @@ edit `state/tally_calibration.json`.** Before every `--confirm`, say what it wil
 
 1. `tia session new --company "TIA Test Co" --id CAL`. Show the firm profile and get a yes, then
    `tia session lock --session CAL --confirm`.
-2. Tell the user what the next command writes **into the test company**: test ledgers (party
-   `Kestrel Chemicals Pvt Ltd` and `Calib Interstate Traders`, `Purchase @5% Local`, `Purchase @5% Interstate`,
-   Input CGST/SGST/IGST, `Round Off`) and a few test purchase vouchers (references starting `CAL-`). On yes:
-   `tia tally calibrate --session CAL --confirm`. When it asks, the user moves Tally's period with **Alt+F2** to
-   October 2026; then `tia tally calibrate --session CAL --step period --confirm`.
-3. Accounting invoices (`--party "Kestrel Chemicals Pvt Ltd"` on each):
-   - The user enters **one voucher by hand** in the test company: Purchase, supplier invoice no **CAL-ACC/004**,
-     date 30-Oct-2026, party `Kestrel Chemicals Pvt Ltd`, ledger `Repairs & Maintenance @18%` 10,170.00,
-     Input CGST 915.30, Input SGST 915.30, Round Off −0.60, total 12,000.00.
+2. **Masters.** `tia tally calibrate-masters --session CAL` (writes nothing): show the user the whole list (unit
+   `MT` with 3 decimals, godown `Main`, stock item `Lime Stone Chips` HSN 25210090 @5%, the party and purchase/tax/
+   round-off ledgers, `Repairs & Maintenance @18%` (SAC 998719), `Freight Inward` (additional expense, GST
+   appropriation), `Purchase @18% (blank HSN)`), which exist and which will be created. On yes:
+   `tia tally calibrate-masters --session CAL --confirm`. It works **only on the test company** (refused with
+   `NOT_TEST_COMPANY` elsewhere) and never changes an existing master: one listed under
+   `existing_with_other_settings` is for the user to correct in Tally (or delete and re-run). If `features` shows
+   inventory or godowns off, the user switches them on with F11 first.
+3. Tell the user what the next command writes **into the test company**: a few test purchase vouchers (references
+   starting `CAL-`). On yes: `tia tally calibrate --session CAL --confirm`. Its output `dates.window` says which
+   dates the calibration vouchers use. For the period check the user moves Tally's period with **Alt+F2** to dates
+   that do **not** include that window (e.g. a later month of the year), then
+   `tia tally calibrate --session CAL --step period --confirm`; afterwards they set the period back.
+4. Accounting invoices (`--party "Kestrel Chemicals Pvt Ltd"` on each):
+   - `tia tally calibrate-acc --session CAL --step guide` prints the **one voucher the user enters by hand**
+     (CAL-ACC/004) with its real date. Walk them through it on the voucher screen, one line at a time:
+     F9 Purchase → Supplier Invoice No `CAL-ACC/004` and the date shown → Party `Kestrel Chemicals Pvt Ltd` →
+     ledger `Repairs & Maintenance @18%` 10,170.00 → Input CGST 915.30 → Input SGST 915.30 → Round Off −0.60 →
+     check the total is 12,000.00 → Ctrl+A to save. Then they tell you it is saved.
    - `tia tally calibrate-acc --session CAL --step probe`
    - `tia tally calibrate-acc --session CAL --step acc007 --confirm`
    - The user opens CAL-ACC/007 in Tally, looks at its tax analysis (Ctrl+O on the voucher, or the GST report)
      and tells you the **taxable value** they see. `tia tally calibrate-acc --session CAL --step confirm --bill
      acc007 --taxable <their number>`. **Never type a number they did not read out to you.**
    - `tia tally calibrate-acc --session CAL --step finalize`
-4. Item invoices (`--party "Kestrel Chemicals Pvt Ltd"` on each):
+   - **Blank-HSN ledgers** (bills with several HSN codes, booked to one purchase ledger without an HSN):
+     `tia tally calibrate-acc --session CAL --step blank-hsn --confirm` posts CAL-ACC/008 into
+     `Purchase @18% (blank HSN)` and reads it back. It records a pass only if Tally's GST status is **Included**;
+     until it passes, such bills are refused with `LEDGER_HSN_NOT_CALIBRATED`. Optional, but recommended.
+5. Item invoices (`--party "Kestrel Chemicals Pvt Ltd"` on each):
    - `probe` → `freight --confirm` (show the freight ledger's settings first) → `show` → `item001 --confirm` →
      `item002 --confirm` → `negative`.
    - `multi --confirm --allow-other-companies` needs a second company loaded alongside: ask the user to open any
      other company too (it is only read, never written).
-   - The user enters **CAL-ITEM/004 by hand**: Purchase in Item Invoice mode, date 28-Oct-2026, party Kestrel,
-     `Lime Stone Chips` 30.000 MT @ 815.00, discount 2 %, godown Main, purchase ledger `Purchase @5% Local`,
-     freight `Freight Inward` 500.00, CGST 611.53, SGST 611.53, round-off −0.06, total 25,684.00.
+   - `tia tally calibrate-item --session CAL --step guide` prints **CAL-ITEM/004**, entered by hand with its real
+     date. Guide them: F9 Purchase, Ctrl+H → **Item Invoice** → Supplier Invoice No `CAL-ITEM/004` and the date →
+     Party Kestrel → purchase ledger `Purchase @5% Local` → item `Lime Stone Chips`, godown `Main`, 30.000 MT,
+     rate 815.00, discount 2 % → freight `Freight Inward` 500.00 → Input CGST 611.53, Input SGST 611.53 →
+     round-off −0.06 → total 25,684.00 → Ctrl+A.
    - `charges --confirm`, then the user reads CAL-ITEM/005's taxable value in its tax analysis:
      `confirm-charges --taxable <their number>`.
    - `finalize`.
-5. `tia setup check --step 4` must now show ✓.
+6. `tia setup check --step 4` must now show ✓ (it also says whether blank-HSN ledgers are proven).
 
 ## Step 5: MANDATORY, a backup of the real company
 

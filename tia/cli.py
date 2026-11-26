@@ -221,12 +221,19 @@ def cmd_tally_calibrate(args) -> dict:
             break
     fin = cal.finalize()
     print(results_table(cal.state["rows"]), file=sys.stderr)
+    from .tally.caldates import human
+    lo, hi = cal.window
+    dates = {"window": [human(lo), human(hi)],
+             "period_step": f"calibration vouchers are dated {human(lo)} to {human(hi)}. For --step period the user "
+                            "moves Tally's current period (Alt+F2) to dates that do NOT include these (e.g. a later "
+                            "month inside the financial year), then runs it; afterwards set the period back."}
     return {"ok": stopped is None, "command": "tally calibrate", "steps_run": ran, "stopped_at": stopped,
+            "dates": dates,
             "calibration": fin, "results": cal.state["rows"], "observations": list(cal.state["observations"]),
             **({"code": "CALIBRATION_FAILED"} if stopped else {})}
 
 
-ITEM_STEPS = ["probe", "freight", "show", "item001", "item002", "negative", "multi", "charges", "confirm-charges",
+ITEM_STEPS = ["guide", "probe", "freight", "show", "item001", "item002", "negative", "multi", "charges", "confirm-charges",
               "finalize"]
 ITEM_WRITES = {"freight", "item001", "item002", "multi", "charges"}
 
@@ -268,6 +275,8 @@ def cmd_tally_calibrate_item(args) -> dict:
                 print(f"  {line:<78} {dr:>12} {cr:>12}", file=sys.stderr)
         return {"ok": all(d["gate"].startswith("passes") for d in shown.values()), "command": "tally calibrate-item",
                 "step": "show", "vouchers": shown, "xml_folder": str(capture)}
+    if args.step == "guide":
+        return {"ok": True, "command": "tally calibrate-item", "step": "guide", "hand_entry": cal.hand_entry()}
     if args.step == "finalize":
         fin = cal.finalize()
         print(results_table(cal.state["rows"]), file=sys.stderr)
@@ -285,8 +294,36 @@ def cmd_tally_calibrate_item(args) -> dict:
             **({} if passed else {"code": "CALIBRATION_FAILED"})}
 
 
-ACC_STEPS = ["probe", "ledger006", "show", "acc005", "acc007", "acc006", "confirm", "finalize"]
-ACC_WRITES = {"ledger006", "acc005", "acc007", "acc006"}
+ACC_STEPS = ["guide", "probe", "ledger006", "show", "acc005", "acc007", "acc006", "confirm", "finalize", "blank-hsn"]
+ACC_WRITES = {"ledger006", "acc005", "acc007", "acc006", "blank-hsn"}
+
+
+def cmd_layout(args) -> dict:
+    """Saved supplier layouts (state/layouts.json, local only): list, or forget one after the user's yes."""
+    from . import layout
+    if args.layout_cmd == "forget":
+        if not args.confirm:
+            return {"ok": False, "code": "CONFIRM_REQUIRED", "error": "forgetting a supplier's layout needs "
+                    "--confirm, after the user said yes; the next approved bill of that supplier saves a new one"}
+        return {"ok": layout.forget(args.supplier), "command": "layout forget", "supplier": args.supplier}
+    data = layout.load()
+    return {"ok": True, "command": "layout list", "file": str(layout.path()), "count": len(data),
+            "suppliers": [{"gstin": g, "seller": v.get("seller"), "learned_at": v.get("learned_at"),
+                           "from_bill": v.get("from_bill"), "session": v.get("session"),
+                           "fields": sorted(v.get("fields") or {})} for g, v in sorted(data.items())]}
+
+
+def cmd_tally_calibrate_masters(args) -> dict:
+    """List the masters calibration needs on the TEST company; create the missing ones with --confirm."""
+    from .session import require_locked, value
+    from .tally.calmasters import plan_and_create
+    profile, _ = require_locked(args.session)
+    r = plan_and_create(args.session, confirm=args.confirm, ts=_ts(args, None, value(profile, "company_name")))
+    for m in r["masters"]:
+        mark = "exists" if m.get("exists") else "TO CREATE"
+        print(f"{mark:>9}  {m['kind']:<10} {m['name']}" + (f"  ⚠ {m['problem']}" if m.get("problem") else ""),
+              file=sys.stderr)
+    return {"command": "tally calibrate-masters", **r}
 
 
 def cmd_tally_calibrate_acc(args) -> dict:
@@ -314,6 +351,13 @@ def cmd_tally_calibrate_acc(args) -> dict:
                 print(f"  {line:<84} {dr:>12} {cr:>12}", file=sys.stderr)
         return {"ok": all(d["gate"].startswith("passes") for d in shown.values()), "command": "tally calibrate-acc",
                 "step": "show", "vouchers": shown, "xml_folder": str(capture)}
+    if args.step == "guide":
+        return {"ok": True, "command": "tally calibrate-acc", "step": "guide", "hand_entry": cal.hand_entry()}
+    if args.step == "blank-hsn":
+        rec = cal.blank_hsn()
+        print(results_table([r for r in cal.state["rows"] if r["test"].startswith("3 acc008 ")]), file=sys.stderr)
+        return {"ok": rec["passed"], "command": "tally calibrate-acc", "step": "blank-hsn", "ledger_without_hsn": rec,
+                **({} if rec["passed"] else {"code": "CALIBRATION_FAILED"})}
     if args.step == "finalize":
         fin = cal.finalize()
         print(results_table(cal.state["rows"]), file=sys.stderr)
@@ -568,6 +612,13 @@ def build_parser() -> argparse.ArgumentParser:
     _tally_args(ci)
     ci.set_defaults(fn=cmd_tally_calibrate_item)
 
+    cm = tsub.add_parser("calibrate-masters", help="TEST company only: list the masters calibration needs (unit, "
+                                                   "godown, stock item, ledgers) and create the missing ones")
+    cm.add_argument("--session", required=True)
+    cm.add_argument("--confirm", action="store_true", help="create them: only after the user said yes to the list")
+    _tally_args(cm)
+    cm.set_defaults(fn=cmd_tally_calibrate_masters)
+
     cc = tsub.add_parser("calibrate-acc", help="accounting-invoice GST calibration on the TEST company, one step at a time")
     cc.add_argument("--session", required=True)
     cc.add_argument("--step", required=True, choices=ACC_STEPS)
@@ -609,6 +660,14 @@ def build_parser() -> argparse.ArgumentParser:
     th.add_argument("--limit", type=int, default=20, help="most recent vouchers to show")
     _tally_args(th)
     th.set_defaults(fn=cmd_tally_history)
+
+    ly = sub.add_parser("layout", help="supplier layouts saved from approved bills (local state/layouts.json)")
+    lys = ly.add_subparsers(dest="layout_cmd", required=True)
+    lys.add_parser("list", help="suppliers with a saved layout").set_defaults(fn=cmd_layout)
+    lf = lys.add_parser("forget", help="drop one supplier's layout (only after the user's yes)")
+    lf.add_argument("--supplier", required=True, help="seller GSTIN")
+    lf.add_argument("--confirm", action="store_true")
+    lf.set_defaults(fn=cmd_layout)
 
     mp = sub.add_parser("mapping", help="per-company supplier mapping learned from bills the user approved")
     mp.add_argument("action", choices=["show", "learn", "apply"],
