@@ -1,0 +1,21 @@
+{
+ "_comment": "Copy to <TIA_HOME>/state/templates.json (gitignored) and fill in your supplier. A seller template stamps seller_gstin and seller_name on every bill it routes, so check them against a real bill. Routing: signed QR seller GSTIN, then the seller's PAN anywhere on the page, then name_markers (squashed, upper case), then all layout_markers (a weak guess, flagged SELLER_FROM_LAYOUT).",
+ "templates": [
+  {
+   "name": "demo_supplier",
+   "seller_gstin": "08CRLCA7343Q1ZX",
+   "seller_name": "Demo Supplier Pvt Ltd",
+   "gst_rate": "5",
+   "hsn": "25210090",
+   "description": "Lime Stone Chips (Loose)",
+   "unit": "MT",
+   "qty_range": [10, 45],
+   "rate_range": [700, 1100],
+   "taxable_range": [5000, 200000],
+   "invoice_no": "\\d{3,5}/\\d{2}-\\d{2}",
+   "name_markers": ["DEMOSUPPLIER"],
+   "layout_markers": ["OUTPUT", "25210090"],
+   "einvoice": true
+  }
+ ]
+}

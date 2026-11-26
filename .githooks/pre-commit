@@ -1,0 +1,11 @@
+#!/bin/sh
+# Refuses commits that would put client data in git: anything under state/, out/ or logs/, and any PDF or image.
+# Turn it on once per clone:  git config core.hooksPath .githooks
+bad=$(git diff --cached --name-only --diff-filter=ACMR | grep -E -i '(^|/)(state|out|logs)/|\.(pdf|png|jpe?g|tiff?|bmp|gif|webp|heic)$')
+if [ -n "$bad" ]; then
+    echo "pre-commit: REFUSED. These files may contain client data:" >&2
+    echo "$bad" | sed 's/^/    /' >&2
+    echo "Unstage them with: git restore --staged <file>" >&2
+    exit 1
+fi
+exit 0

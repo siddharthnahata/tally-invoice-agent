@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TIA Dashboard</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">TIA <span class="muted">Tally Invoice Agent</span></div>
+  <div id="firm-badge" class="firm-badge"></div>
+  <div id="live" class="live" title="Refreshes every 2 seconds when the AI or the system changes anything">●&nbsp;live</div>
+</header>
+<nav class="tabs" id="tabs">
+  <button data-tab="review" class="on">Review</button>
+  <button data-tab="bills">All bills</button>
+  <button data-tab="overview">Overview</button>
+  <button data-tab="duplicates">Duplicates</button>
+  <button data-tab="ledgers">Ledgers</button>
+  <button data-tab="firm">Firm</button>
+  <button data-tab="post">Ready to post</button>
+  <button data-tab="log">Log</button>
+</nav>
+<div id="banner" class="banner hidden"></div>
+<main id="main"></main>
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

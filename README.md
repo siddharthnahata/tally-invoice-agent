@@ -1,0 +1,100 @@
+# tally-invoice-agent (tia)
+
+> ## ⚠️ **Beta — use only on a backup copy of your company until you've verified results.**
+
+Turns scanned GST purchase bills into TallyPrime Purchase vouchers, with a person checking every bill
+before anything is posted.
+
+## What it does
+
+1. **Reads the scans.** You give it a PDF (or a folder of PDFs/images) of purchase bills. It splits them into
+   bills, reads the e-invoice QR code where there is one, and reads the rest with OCR. Claude (the AI) reads the
+   hard ones (faded, handwritten) and fills in what it saw, with a note for each value.
+2. **Checks every bill.** GSTINs (check digit, and optionally the GST portal), the bill's own arithmetic,
+   amount in words, your firm's GSTIN and state, duplicates in the batch and in Tally, the financial year.
+   Problems are shown in plain words; a red one stops the bill.
+3. **You review, one bill per screen.** A local web page shows the scan next to the values. Highlighted values
+   came from the AI or were proposed automatically: check them against the scan, change anything with a click,
+   then **Approve** (A) or **Reject** (R). Only your click approves a bill; the AI cannot.
+4. **Chooses the Tally side.** Supplier ledger, purchase ledger, tax ledgers, stock items and godowns are
+   proposed from your company's own past entries, and you confirm them.
+5. **Posts to Tally only when you say "post"**, and asks once more ("Post N vouchers to <Company>? (yes/no)").
+   After posting it reads every voucher back from Tally and checks amounts, tax split, GST status and stock.
+6. **Reports.** An Excel workbook of what was read, changed, overridden and posted, plus an audit log.
+
+## Quick start (Windows)
+
+You need:
+
+- **Python 3.10 or newer** from python.org (tick "Add python.exe to PATH" in the installer).
+- **TallyPrime** with its HTTP server on: F1 (Help) › Settings › Connectivity › Client/Server configuration:
+  *TallyPrime acts as* **Both**, *Port* **9000**. Restart TallyPrime and open your company.
+- **Claude Code** (Anthropic's AI assistant for the terminal): see the official install guide on
+  docs.anthropic.com. You need a Claude account.
+
+Then, in a Command Prompt, in the folder where you downloaded this repository:
+
+```
+python -m venv .venv
+.venv\Scripts\python -m pip install -e .
+claude
+```
+
+In Claude Code, say for example: *"New batch for company X: the bills are in D:\Scans\October"*. Claude follows
+the playbook in `CLAUDE.md`: it asks you to confirm your firm's details, runs the checks, gives you the link to
+the review page and tells you what it could not read. Nothing is posted until you say **post**.
+
+## Safety order
+
+**1. Create an empty TEST company in TallyPrime and run the calibration there first** (Claude walks you through
+it: it posts a few test vouchers and checks how your Tally stores them). Posting is refused until calibration
+has passed on your Tally.
+
+**2. Back up your real company and restore the backup into a SEPARATE data folder. Never load the copy and the
+live company at the same time: they have the same company GUID.**
+
+**3. Run your first real batch on that copy, then check it in Tally: Day Book, the GST Tax Analysis of each
+voucher, and the Stock Summary.**
+
+**4. Only after that, use it on your live books.**
+
+## Data privacy
+
+- **All data stays on your machine.** Scans, extracted bills, review decisions (`state/`), reports (`out/`) and
+  the Tally request log (`logs/`) are local folders and are excluded from git.
+- **The review page is local only:** it listens on 127.0.0.1 with a random token in the link; nobody else on
+  your network can open it.
+- **Scan images are read by Claude, which means they are sent to Anthropic.** If a client's policy does not
+  allow that, extract with `--offline`: then no page image is sent and you type the values the OCR could not
+  read yourself.
+- Bank account numbers, IFSC codes and passwords are masked in the Tally log.
+
+## Licence
+
+Free to use and to test. **Redistribution, modified versions or commercial reuse need the author's written
+permission** (open an issue to ask). See `LICENSE`. No warranty: every posted voucher must be checked by a
+qualified person.
+
+## Known limits (beta)
+
+- **GSTIN status and GSTR-2B checks need GSTPilot's `gstp` tool**, which is optional and **not included**.
+  Without it, GSTINs are checked by their check digit only.
+- **Freight is not added to stock value.** Freight on an item invoice is posted to its own ledger (inside the
+  GST base); it is not apportioned to the stock items.
+- **Receipt Notes are not supported** (a bill against a receipt note is detected and you are warned; it is not
+  linked).
+- **Ledgers with GST switched off are refused** for accounting invoices (the GST would fall outside your
+  returns): choose a ledger with GST details, or update the ledger in Tally first.
+- Also refused for now: freight/charges in accounting-invoice mode, cost-centre allocation, and ledgers that
+  take their GST rate "as per company/group".
+
+## Reporting a problem
+
+Open an issue using the template. **Never attach scans, and never paste GSTINs, party names or amounts from real
+bills**: describe what you did, the error code shown, and what went wrong.
+
+## For contributors
+
+Run the tests with `.venv\Scripts\python -m pip install -e .[dev]` and `.venv\Scripts\python -m pytest`.
+Turn on the safety hook once per clone: `git config core.hooksPath .githooks` (it refuses files from `state/`,
+`out/`, `logs/` and any PDF or image).

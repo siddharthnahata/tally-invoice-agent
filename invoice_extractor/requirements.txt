@@ -1,0 +1,7 @@
+pymupdf
+opencv-python-headless
+numpy
+pandas
+openpyxl
+zxing-cpp
+rapidocr_onnxruntime
