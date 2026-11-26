@@ -463,10 +463,75 @@ def cmd_2b(args) -> dict:
     return {"command": "2b show", **portal.show(args.session, args.supplier)}
 
 
+def _print_setup(r: dict) -> None:
+    for line in r.get("checklist", []):
+        print(line, file=sys.stderr)
+    if r.get("summary"):
+        print(r["summary"], file=sys.stderr)
+
+
+def cmd_setup(args) -> dict:
+    from . import setup as SU
+    act = args.setup_cmd or "status"
+    if act == "status":
+        r = SU.run_checks(host=args.host, port=args.port, recheck=args.recheck)
+    elif act == "check":
+        r = SU.run_checks(host=args.host, port=args.port, recheck=True, only=args.step)
+    elif act == "backup":
+        from .tally.export import TallySession
+        ts = TallySession(host=args.host, port=args.port, timeout=20)
+        cos = {c["name"]: c for c in ts.companies()}
+        if args.company not in cos:
+            from .session import SessionError
+            raise SessionError("COMPANY_NOT_LOADED", f"{args.company!r} is not open in Tally; loaded: "
+                               + (", ".join(sorted(cos)) or "none"))
+        rec = SU.record_backup(args.company, cos[args.company]["guid"], args.path)
+        r = {**SU.status_report(), "recorded": rec}
+    elif act == "done":
+        r = SU.mark_done(args.step, args.note or "")
+    elif act == "skip":
+        r = SU.skip(args.step, args.reason)
+    elif act == "privacy":
+        if not args.acknowledge:
+            from .session import SessionError
+            raise SessionError("CONFIRM_REQUIRED", "add --acknowledge only after the user said they understood the "
+                                                   "privacy notice (SETUP_FOR_AI.md, step 9)")
+        r = SU.acknowledge_privacy(args.offline)
+    _print_setup(r)
+    return {"command": f"setup {act}", **r}
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="tia", description="Scanned GST purchase invoices -> TallyPrime")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("version", help="print the version").set_defaults(fn=cmd_version)
+
+    su = sub.add_parser("setup", help="first-run checklist (state/setup.json); see SETUP_FOR_AI.md")
+    su.add_argument("--recheck", action="store_true", help="re-run the automatic checks of steps already done")
+    _tally_args(su, 20)
+    su.set_defaults(fn=cmd_setup, setup_cmd=None)
+    ssub = su.add_subparsers(dest="setup_cmd")
+    x = ssub.add_parser("check", help="run one step's check again")
+    x.add_argument("--step", required=True, help="1-9 or the step id")
+    _tally_args(x, 20)
+    x.set_defaults(fn=cmd_setup)
+    x = ssub.add_parser("backup", help="record a Tally backup (Alt+Y > Backup) the user just took")
+    x.add_argument("--company", required=True, help="company name exactly as in Tally (must be open)")
+    x.add_argument("--path", required=True, help="the folder the backup was written to")
+    _tally_args(x, 20)
+    x.set_defaults(fn=cmd_setup)
+    x = ssub.add_parser("done", help="record a step the user did (6 restore copy, 8 scan quality)")
+    x.add_argument("--step", required=True)
+    x.add_argument("--note")
+    x.set_defaults(fn=cmd_setup)
+    x = ssub.add_parser("skip", help="skip a RECOMMENDED step, with the user's reason")
+    x.add_argument("--step", required=True)
+    x.add_argument("--reason", required=True)
+    x.set_defaults(fn=cmd_setup)
+    x = ssub.add_parser("privacy", help="record that the user acknowledged the privacy notice")
+    x.add_argument("--acknowledge", action="store_true")
+    x.add_argument("--offline", action="store_true", help="the user wants scans to stay on this computer")
+    x.set_defaults(fn=cmd_setup)
 
     tally = sub.add_parser("tally", help="TallyPrime commands")
     tsub = tally.add_subparsers(dest="tally_cmd", required=True)

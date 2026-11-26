@@ -5,8 +5,8 @@ from decimal import Decimal
 import pytest
 
 from tests.conftest import bill
-from tia import posting
-from tia.session import require_locked, state_dir
+from tia import posting, setup
+from tia.session import require_locked, state_dir, value
 from tia.state import State, StateError
 from tia.tally import masters as M
 from tia.tally.export import TallySession
@@ -15,14 +15,27 @@ SELLER = "08NWKFT4719H1Z9"
 GST_OK = {"passed": True}
 
 
-def _calibrate(port, *, item_charges=True, acc_charges=False):
+def _calibrate(port, *, item_charges=True, acc_charges=False, backup=True, session="S"):
+    """Calibration passed on another (test) company; by default a fresh backup of the session's company too."""
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
     (d / "tally_calibration.json").write_text(json.dumps({
-        "passed": True, "tally_host": "127.0.0.1", "tally_port": port, "modes": {
+        "passed": True, "tally_host": "127.0.0.1", "tally_port": port, "test_company": "Calib Test Co",
+        "test_company_guid": "00000000-0000-4000-8000-0000000000aa", "modes": {
             "accounting_invoice": {"passed": True, "gst_status": GST_OK, "charges": {"passed": acc_charges}},
             "item_invoice": {"passed": True, "gst_status": GST_OK, "charges": {"passed": item_charges}}}}),
         encoding="utf-8")
+    if backup:
+        fresh_backup(session)
+
+
+def fresh_backup(session="S"):
+    """The user took a Tally backup today and it was recorded (`tia setup backup`)."""
+    profile, _ = require_locked(session)
+    folder = state_dir().parent / "backups"
+    folder.mkdir(exist_ok=True)
+    (folder / "TBK10000.001").write_bytes(b"backup")
+    return setup.record_backup(value(profile, "company_name"), value(profile, "company_guid"), str(folder))
 
 
 def _setup(fake, *, inventory=False):

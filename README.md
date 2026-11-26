@@ -2,6 +2,8 @@
 
 > ## ⚠️ **Beta — use only on a backup copy of your company until you've verified results.**
 
+**For AI assistants: start here → [SETUP_FOR_AI.md](SETUP_FOR_AI.md)**
+
 Turns scanned GST purchase bills into TallyPrime Purchase vouchers, with a person checking every bill
 before anything is posted.
 
@@ -32,17 +34,17 @@ You need:
 - **Claude Code** (Anthropic's AI assistant for the terminal): see the official install guide on
   docs.anthropic.com. You need a Claude account.
 
-Then, in a Command Prompt, in the folder where you downloaded this repository:
+**The easy way:** open Claude Code on the PC where TallyPrime runs, paste the link to this repository and say
+*"install this repo"*. Claude follows `SETUP_FOR_AI.md`: it explains every step, asks before installing anything,
+and walks you through Tally's HTTP server, the test company and calibration, your backup and the privacy notice.
+You can stop at any point and continue later; `tia setup` shows the checklist.
 
-```
-python -m venv .venv
-.venv\Scripts\python -m pip install -e .
-claude
-```
+When setup says you're ready, just say *"start a batch"*. Claude follows the playbook in `CLAUDE.md`: it asks you
+to confirm your firm's details, runs the checks, gives you the link to the review page and tells you what it
+could not read. Nothing is posted until you say **post**.
 
-In Claude Code, say for example: *"New batch for company X: the bills are in D:\Scans\October"*. Claude follows
-the playbook in `CLAUDE.md`: it asks you to confirm your firm's details, runs the checks, gives you the link to
-the review page and tells you what it could not read. Nothing is posted until you say **post**.
+**Daily backup rule:** tia refuses to post to (or create ledgers in) a real company unless a Tally backup of it
+(Alt+Y > Backup) was recorded in the last 24 hours. The test company is exempt.
 
 ## Safety order
 

@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import gstin as G
 from . import ledgermap, money
+from .setup import backup_status, require_backup
 from .session import SessionError, firm_in_tally, require_locked, short_hash, state_dir, value
 from .state import State
 from .tally import masters as M
@@ -587,7 +588,8 @@ def plan(session: str, *, only: list[str] | None = None, ts: TallySession | None
                 "vouchers": out, "ready": len(ready), "refused": len(out) - len(ready),
                 "ready_total": money.fmt(sum(_p(r["total"]) for r in ready)),
                 "by_mode": {m: sum(1 for r in ready if r.get("mode") == m) for m in MODES},
-                "masters_to_create": need, "writes": "none (dry run)"}
+                "masters_to_create": need, "backup": backup_status(value(profile, "company_guid")),
+                "writes": "none (dry run)"}
 
 
 def create_masters(session: str, *, confirm: bool, ts: TallySession | None = None) -> dict:
@@ -598,6 +600,7 @@ def create_masters(session: str, *, confirm: bool, ts: TallySession | None = Non
         return {"ok": True, "would_create": p["masters_to_create"], "writes": "none: add --confirm after the user "
                                                                               "said yes to these masters"}
     profile, _ = require_locked(session)
+    require_backup(value(profile, "company_name"), value(profile, "company_guid"))   # BACKUP_REQUIRED / _TOO_OLD
     ts = ts or _ts(profile)
     firm_in_tally(ts, profile)
     company = value(profile, "company_name")
@@ -681,8 +684,9 @@ def post(session: str, *, confirm: bool, only: list[str] | None = None, ts: Tall
         raise PostError("CONFIRM_REQUIRED", "posting writes to Tally: run `tia tally plan` first, ask the user "
                         "\"Post N vouchers to <Company>? (yes/no)\", and add --confirm only after they say yes")
     profile, meta = require_locked(session)
-    ts = ts or _ts(profile, timeout=120)
     company, guid = value(profile, "company_name"), value(profile, "company_guid")
+    require_backup(company, guid)                                  # real company: a backup from the last 24 h
+    ts = ts or _ts(profile, timeout=120)
     firm_in_tally(ts, profile)                                     # FIRM_CHANGED_IN_TALLY stops everything
     results: dict[str, dict] = {}
     with State(session) as st:
