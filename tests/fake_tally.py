@@ -39,6 +39,7 @@ class FakeTally:
         self.period_trap = period_trap
         # references Tally would mark 'Uncertain' for GST returns (real Tally: e.g. a charge missing from the base)
         self.gst_uncertain: set[str] = set()
+        self.release: str | None = None        # what $$SysInfo:Version answers (None: unknown function)
         self.ledgers: dict[str, dict] = {
             "Cash": {"parent": "Cash-in-Hand"},
             "Profit & Loss A/c": {"parent": "Primary"},
@@ -85,7 +86,7 @@ class FakeTally:
         root = ET.fromstring(sanitize(body))
         coll = root.find(".//COLLECTION")
         obj_type = coll.findtext("TYPE")
-        company = root.findtext(".//SVCURRENTCOMPANY") or self.companies[0]["name"]
+        company = root.findtext(".//SVCURRENTCOMPANY") or (self.companies[0]["name"] if self.companies else "")
         comp = next((c for c in self.companies if c["name"] == company), None)
         compute = coll.findtext("COMPUTE")
         if obj_type == "Company":
@@ -134,7 +135,8 @@ class FakeTally:
         if compute:
             key, formula = [x.strip() for x in compute.split(":", 1)]
             values = {"##SVFromDate": self.period[0], "##SVToDate": self.period[1],
-                      "##SVCurrentCompany": company}
+                      "##SVCurrentCompany": company,
+                      **({"$$SysInfo:Version": self.release} if self.release else {})}
             if formula not in values:
                 return ERR.format(f"Unknown function: {formula}")
             target = re.search(r'\$Name = "([^"]*)"', body)

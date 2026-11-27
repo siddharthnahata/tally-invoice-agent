@@ -75,6 +75,10 @@ def learn(session: str, bill_id: str) -> dict:
         if not side:
             raise MappingError("NO_TALLY_SIDE_APPROVED", f"bill {bill_id} was approved without a Tally side")
         ev = (b.get("review") or {}).get("event_id")
+        e = next((x for x in st.events(bill_id=bill_id, limit=200) if x["id"] == ev), None)
+        if e and (e.get("payload") or {}).get("via") not in (None, "dashboard"):
+            raise MappingError("NOT_REVIEWED_ALONE", f"bill {bill_id} was approved together with others "
+                               f"({e['payload']['via']}): learn from a bill the user reviewed on its own")
     g = G.normalize((b.get("seller") or {}).get("gstin") or "")
     src = {"session": session, "bill": bill_id, "invoice_no": b.get("invoice_no"), "date": b.get("invoice_date"),
            "approved_at": (b.get("review") or {}).get("at"), "event_id": ev, "note": (b.get("review") or {}).get("note")}

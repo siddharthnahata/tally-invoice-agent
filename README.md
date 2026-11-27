@@ -44,16 +44,21 @@ You need:
 2. install the libraries (Claude asks first);
 3. connect to TallyPrime;
 4. back up your real company (Alt+Y > Backup);
-5. restore that backup into a separate folder: this is your **trial copy**;
-6. open only the copy and let tia mark it **TRIAL COPY** (one marker ledger, in the copy only, after your yes);
+5. make your **trial copy**: shut the company in Tally and tia copies its folder into a separate trial folder
+   (`tia copy-company`; or restore your backup into a new folder yourself);
+6. open only the copy from that folder and let tia mark it **TRIAL COPY** (one marker ledger, in the copy only,
+   after your yes);
 7. the privacy notice. Then: *"Ready — say 'start a batch'."*
 
 No test company and no vouchers to type by hand. You can stop at any point and continue later; `tia setup` shows
 the checklist.
 
-When setup says you're ready, just say *"start a batch"*. Claude follows the playbook in `CLAUDE.md`: it asks you
-to confirm your firm's details, runs the checks, gives you the link to the review page and tells you what it
-could not read. Nothing is posted until you say **post**.
+When setup says you're ready, say one sentence, e.g. *"post the bills in D:\Scans\November"*. Claude reads the
+scans, picks the company from the bills' buyer GSTIN and shows you one line to confirm, reads the hard scans,
+proposes ledgers from your past entries and opens the review page in your browser. Bills that need a look come
+first; the clean ones (no warnings, every key value read twice, from a supplier you already checked) are approved
+with **"Approve all N clean bills"**, still recorded bill by bill as your approval. Every warning and error says in
+plain words what is wrong and the exact steps to fix it. Nothing is posted until you say **post**.
 
 ## Safety order: copy first
 
@@ -106,13 +111,16 @@ qualified person.
   returns): choose a ledger with GST details, or update the ledger in Tally first.
 - Also refused for now: freight/charges in accounting-invoice mode, cost-centre allocation, and ledgers that
   take their GST rate "as per company/group".
-- The trial-copy marker, the restore-folder checks and the Tally version reading are new in v0.4 and were tested
-  against a simulated Tally; tell us if your Tally behaves differently.
+- The trial-copy marker, the restore-folder checks, `tia copy-company` (copying a shut company's folder and telling
+  which folder Tally has open), reading the TallyPrime release, and the "Specify Path" label for loading a company
+  from another folder are new in v0.4/v0.4.1 and were tested against a simulated Tally only; tell us if your Tally
+  behaves differently.
+- The `tia start` company match needs the bills' buyer GSTIN to be readable; otherwise Claude asks you which company.
 
 ## Reporting a problem
 
 Open an issue using the template. **Never attach scans, and never paste GSTINs, party names or amounts from real
-bills**: describe what you did, the error code shown, and what went wrong.
+bills**: describe what you did, the message and the code shown under Details, and what went wrong.
 
 ## For contributors
 

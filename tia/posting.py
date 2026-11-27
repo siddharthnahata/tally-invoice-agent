@@ -573,8 +573,10 @@ def _selected(st: State, only: list[str] | None, tgt: dict | None = None) -> lis
     return [b for b in bills if (b.get("post") or {}).get("status") not in ("posted", "unknown")]
 
 
-def version_notice() -> str | None:
-    return PF.version_notice(PF.read_tally_version())
+def version_notice(ts: TallySession | None = None, company: str | None = None) -> str | None:
+    v = PF.read_tally_version()
+    rel = PF.read_release(ts, company)
+    return PF.version_notice({**(v or {}), "release": rel} if rel else v)
 
 
 def one_company_with_guid(ts: TallySession, guid: str) -> None:
@@ -617,7 +619,7 @@ def plan(session: str, *, only: list[str] | None = None, ts: TallySession | None
         ts = ts or _ts(profile)
         L = refresh_lists(st, ts)
         tgt = TR.target(guid, L)
-        out, items, ready_rows = [], [], []
+        out, items, ready_rows, masters_rows = [], [], [], []
         for b in _selected(st, only, tgt):
             row = {"bill": b["id"], "invoice_no": b.get("invoice_no"), "date": b.get("invoice_date"),
                    "seller": (b.get("seller") or {}).get("name"), "total": b.get("total"), "pages": b.get("pages")}
@@ -637,6 +639,8 @@ def plan(session: str, *, only: list[str] | None = None, ts: TallySession | None
                 ready_rows.append((b, row["trial_mode"]))
             except (VoucherError, CalibrationGateError, M.MasterError) as e:
                 row.update(ready=False, code=e.code, error=getattr(e, "message", str(e)))
+                if e.code == "MASTERS_MISSING":
+                    masters_rows.append((b, row["trial_mode"]))
             out.append(row)
         go, held, trial = trial_split(tgt, guid, ready_rows)
         by_id = {r["bill"]: r for r in out}
@@ -658,17 +662,29 @@ def plan(session: str, *, only: list[str] | None = None, ts: TallySession | None
         ready = [r for r in out if r.get("ready")]
         now = [r for r in ready if not r.get("held")]
         stop = TR.stopper(guid)
+        company = value(profile, "company_name")
+        label = tgt["label"]
+        question = f"Post {0 if stop else len(now)} voucher(s) to {company} ({label})? (yes/no)"
+        with_masters = None
+        creatable = [m for m in need if "error" not in m]
+        if tgt["kind"] != "live" and creatable and not stop:
+            go2, _, _ = trial_split(tgt, guid, ready_rows + masters_rows)
+            with_masters = {
+                "ledgers": [m["name"] for m in creatable], "will_post": len(go2),
+                "question": f"Create these {len(creatable)} ledger(s) in {company} ({label}) and post {len(go2)} "
+                            "voucher(s) there? (yes/no)",
+                "command": f"tia tally post --session {session} --with-masters --confirm"}
         return {"ok": True, "session": session, "company": value(profile, "company_name"),
                 "target": {k: tgt[k] for k in ("kind", "label")},
                 "vouchers": out, "ready": len(ready), "refused": len(out) - len(ready),
                 "ready_total": money.fmt(sum(_p(r["total"]) for r in ready)),
                 "will_post": 0 if stop else len(now), "will_post_total": money.fmt(sum(_p(r["total"]) for r in now)),
-                "trial": trial, "stopped_by_trial": stop,
+                "trial": trial, "stopped_by_trial": stop, "question": question, "with_masters": with_masters,
                 "by_mode": {m: sum(1 for r in ready if r.get("mode") == m) for m in MODES},
                 "masters_to_create": need,
                 "backup": backup_status(guid) if tgt["kind"] == "live" else
                 {"ok": True, "message": f"{tgt['label']}: no backup needed"},
-                "version_notice": version_notice(), "writes": "none (dry run)"}
+                "version_notice": version_notice(ts, value(profile, "company_name")), "writes": "none (dry run)"}
 
 
 def create_masters(session: str, *, confirm: bool, ts: TallySession | None = None) -> dict:
@@ -770,7 +786,8 @@ def readback(v: PurchaseVoucher, got: list[dict]) -> list[str]:
     return probs
 
 
-def post(session: str, *, confirm: bool, only: list[str] | None = None, ts: TallySession | None = None) -> dict:
+def post(session: str, *, confirm: bool, only: list[str] | None = None, ts: TallySession | None = None,
+         with_masters: bool = False) -> dict:
     if not confirm:
         raise PostError("CONFIRM_REQUIRED", "posting writes to Tally: run `tia tally plan` first, ask the user "
                         "\"Post N vouchers to <Company>? (yes/no)\", and add --confirm only after they say yes")
@@ -780,6 +797,16 @@ def post(session: str, *, confirm: bool, only: list[str] | None = None, ts: Tall
     firm_in_tally(ts, profile)                                     # FIRM_CHANGED_IN_TALLY stops everything
     one_company_with_guid(ts, guid)                                # copy and live never loaded together
     results: dict[str, dict] = {}
+    masters_done = None
+    if with_masters:          # TRIAL COPY: the plan's ledger list and the post under ONE yes; live: separate step
+        if TR.target(guid, {"ledgers": ts.ledgers(company)})["kind"] == "live":
+            raise PostError("MASTERS_SEPARATE_ON_LIVE", "on the live company new ledgers are created in their own step: "
+                            "`tia tally masters` (show the list, the user's yes, --confirm), then post")
+        TR.raise_if_stopped(guid)
+        masters_done = create_masters(session, confirm=True, ts=ts)
+        if not masters_done["ok"]:
+            return {"ok": False, "code": "IMPORT_REJECTED", "company": company, "posted": 0,
+                    "error": "Tally refused a ledger; nothing was posted", "masters": masters_done}
     with State(session) as st:
         L = refresh_lists(st, ts)
         tgt = TR.target(guid, L)                                   # TRIAL COPY (marker ledger) / test / live
@@ -889,7 +916,8 @@ def post(session: str, *, confirm: bool, only: list[str] | None = None, ts: Tall
             "company": company, "target": tgt["label"],
             "posted": sum(1 for r in done if r["status"] == "posted"),
             "verified": ok_n, "held": sum(1 for r in results.values() if r["status"] == "held"),
-            "results": results, "stock": stock_rows, "trial": trial_out, "version_notice": version_notice()}
+            "results": results, "stock": stock_rows, "trial": trial_out, "masters": masters_done,
+            "version_notice": version_notice(ts, company)}
 
 
 def _record(st: State, tgt: dict, bill_id: str, rec: dict) -> None:

@@ -92,33 +92,44 @@ copy from."
 3. Tell them: on any day tia posts to the **live** company, it first needs a backup from the last 24 hours
    (`BACKUP_REQUIRED` / `BACKUP_TOO_OLD` otherwise): Alt+Y > Backup, then the same command.
 
-## Step 5: restore it into a separate folder (the trial copy)
+## Step 5: the trial copy (easiest: tia copies the company folder)
 
-Say: "Now we restore that backup into a folder of its own. That copy is where tia makes its first posts; your live
-books are not touched."
+Say: "Now tia makes a copy of your company in a folder of its own. That copy is where tia makes its first posts;
+your live books are not touched."
 
-Guide them, one screen at a time:
-1. **Shut the live company first** (F3 / Alt+F3 > Shut Company, or F1 > Shut Company). **Copy and live are never
-   loaded at the same time**: they have the same company GUID, name and GSTIN.
-2. Ask them to read out the live company's **data folder** (Tally's Select Company screen shows where each company
-   is kept, e.g. `C:\Users\Public\TallyPrime\Data`).
-3. **Alt+Y > Restore.** Source: the backup folder from step 4. Destination: a **new, empty folder** (e.g.
-   `D:\TallyTrialCopy`), never the live data folder. Select the company, Restore.
-4. `tia setup restore --company "<exact company name>" --path "<restore folder>" --live-data "<live data folder>"`.
-   It refuses a folder that is the backup folder or inside the live data folder (`COPY_FOLDER_NOT_SEPARATE`), and
-   one with nothing restored today (`RESTORE_NOT_TODAY`).
+**Easy way, `tia copy-company`** (tia copies the company's own data folder; nothing to restore by hand):
+1. Ask the user to **shut the company** in TallyPrime and keep TallyPrime running: **Alt+K (Company) > Shut** > pick
+   the company. (Other companies may stay open.)
+2. `tia copy-company --company "<exact company name>"`. It checks with Tally that the company is not loaded, finds
+   its folder by GUID in Tally's data folder (from tally.ini), refuses if its files are in use, and copies it into
+   `trial_copies\<company>-<time>` inside the tia folder (or `--to "<folder>"`). The live folder is only read.
+   Refused with `COMPANY_IS_LOADED` while the company is open.
+3. Read its `how_to_load` steps to the user, one at a time: shut every company, Alt+K > Select (or F3) >
+   **Specify Path** (called **Select from Drive** or **Change Path** in some releases) > the trial folder > the
+   company, and check the path shown is the trial folder, not the live data folder.
+
+**Manual way** (if they prefer Tally's own restore): shut the live company, ask for the live data folder (shown on
+Alt+K > Select), **Alt+Y > Restore** the step-4 backup into a **new, empty folder**, then
+`tia setup restore --company "<exact company name>" --path "<restore folder>" --live-data "<live data folder>"`
+(it refuses the backup folder or a folder inside the live data folder, and one with nothing restored today).
+
+**Copy and live are never loaded at the same time**: they have the same company GUID, name and GSTIN.
 
 ## Step 6: mark the copy as TRIAL COPY
 
 Say: "Because the copy looks exactly like your live company, tia puts one marker ledger into the copy only. From
 then on tia knows which one is open."
 
-1. Open **only the copy**: F3 / Alt+F3 > Select Company > the restore folder from step 5 > the company. Ask the user
-   to check the folder shown is the restore folder, not the live one.
-2. `tia setup copy --company "<exact company name>" --path "<restore folder>"` (writes nothing). It refuses if any
-   other company is loaded (`OTHER_COMPANIES_LOADED`) or the folder differs from step 5 (`COPY_FOLDER_MISMATCH`).
-3. Tell the user: "This creates one ledger, **TIA TRIAL COPY - DO NOT USE**, under Suspense A/c, in the copy only.
-   OK?" On yes: the same command with `--confirm`. It reads the ledger back and records the copy.
+1. The copy is open **alone** (step 5).
+2. Easy way: `tia copy-company --company "<exact company name>" --mark` (writes nothing). It checks the loaded
+   company has this GUID and, where Windows shows which folder Tally holds open, that it is the copy's folder, never
+   the live one (`COPY_IS_LIVE_FOLDER`). Read its `ask` to the user (when Windows cannot tell, it asks them to
+   confirm the path shown on Alt+K > Select). On yes: the same command with `--confirm`.
+   Manual way: `tia setup copy --company "<exact company name>" --path "<restore folder>"`, then `--confirm` after
+   the user's yes. It refuses if other companies are loaded (`OTHER_COMPANIES_LOADED`) or the folder differs
+   (`COPY_FOLDER_MISMATCH`).
+3. Either way it creates one ledger, **TIA TRIAL COPY - DO NOT USE**, under Suspense A/c, in the copy only, reads it
+   back and records the copy.
 
 ## Step 7: privacy notice
 
@@ -140,6 +151,9 @@ status and GSTR-2B checks need GSTPilot's optional `gstp` (ask before installing
 Run `tia setup`. When `ready` is true, say its `summary`:
 
 > **Ready — say 'start a batch'.**
+
+Add: "For example: *post the bills in D:\Scans\November*." That one sentence is the whole start (`CLAUDE.md`,
+Batch steps): tia reads the scans, picks the company from the bills' buyer GSTIN and shows one line to confirm.
 
 If `ready` is false, name the next step and offer to continue now or later ("next time, just say 'continue
 setup'").
@@ -163,6 +177,8 @@ freight inside the GST base, GST status Included, blank-HSN ledgers). Each insta
   copy for every kind of bill in the batch (`TRIAL_ON_COPY_REQUIRED` otherwise). Bills posted to the copy stay
   approved, so the same batch can then go live.
 - `tia tally trial status --session <S>` shows which kinds are proven.
+- On the copy, ledgers the batch needs are shown as one list and created with the same yes as the post
+  (`tia tally post --with-masters --confirm`); on the live company they stay a separate step with the backup gate.
 
 ## Advanced check (optional): calibration on a test company
 

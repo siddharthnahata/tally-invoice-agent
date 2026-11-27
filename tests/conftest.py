@@ -25,6 +25,7 @@ def tally_version(monkeypatch):
     v = {"path": "C:/Program Files/TallyPrime/tally.exe", "product": "TallyPrime",
          "exe_version": profile.BUILTIN["proven_on"]["exe_version"], "file": "tally.exe"}
     monkeypatch.setattr(profile, "read_tally_version", lambda: v)
+    profile._release_cache.clear()
     return v
 
 

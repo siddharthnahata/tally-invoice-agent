@@ -177,6 +177,82 @@ def bulk_approve(st: State, ref_id: str, picks: list[dict]) -> dict:
     return {"approved": [d["bill"] for d in done]}
 
 
+def reviewed_suppliers(st: State) -> set[str]:
+    """Sellers the user has looked at on their own: a bill of theirs approved one at a time in this batch, or a
+    ledger mapping learned (only ever from such a bill) for this company."""
+    out = set()
+    for b in st.bills():
+        g = ((b.get("seller") or {}).get("gstin") or "").upper()
+        if not g or b["status"] not in ("approved", "posted"):
+            continue
+        eid = (b.get("review") or {}).get("event_id")
+        ev = next((e for e in st.events(bill_id=b["id"], limit=200) if e["id"] == eid), None)
+        if ev and (ev.get("payload") or {}).get("via") == "dashboard":
+            out.add(g)
+    from .. import mapping
+    guid = (st.firm or {}).get("company_guid")
+    if guid:
+        out |= {g.upper() for g, e in mapping.load(guid)["suppliers"].items() if e.get("fields")}
+    return out
+
+
+def clean_candidates(st: State) -> dict:
+    """"Approve all N clean bills": bills to review with zero flags of any kind, every key field confirmed by a
+    second reading (triage auto_ok), nothing pending, a Tally side with zero warnings, from a supplier the user
+    has already checked on its own. Each is approved as its own user event (via clean_all)."""
+    pend = {x["bill_id"] for x in st.suggestions(status="pending")}
+    known = reviewed_suppliers(st)
+    ok, waiting = [], {}
+    for b in st.bills():
+        if (b["status"] != "review" or b.get("flags") or b["id"] in pend or b.get("triage") != "auto_ok"
+                or b.get("duplicate_of")):
+            continue
+        tv = tally_view(st, b)
+        if tv["warnings"]:
+            continue
+        g = ((b.get("seller") or {}).get("gstin") or "").upper()
+        row = {"id": b["id"], "rev": b["rev"], "invoice_no": b.get("invoice_no"), "date": b.get("invoice_date"),
+               "seller": (b.get("seller") or {}).get("name"), "total": b.get("total"),
+               "mode": tv["side"].get("mode"), "side_digest": tv["digest"]}
+        if g in known:
+            ok.append(row)
+        else:
+            w = waiting.setdefault(g, {"seller": row["seller"], "gstin": g, "bills": [], "open_first": b["id"]})
+            w["bills"].append(b["id"])
+    from .. import money
+    return {"bills": ok, "count": len(ok), "total": money.fmt(sum(posting._p(r["total"]) for r in ok)),
+            "waiting": list(waiting.values())}
+
+
+def approve_clean(st: State, picks: list[dict]) -> dict:
+    """One click, one user approval event per bill; refused (nothing approved) if the list changed."""
+    cand = {c["id"]: c for c in clean_candidates(st)["bills"]}
+    if not picks:
+        raise StateError("CLEAN_CHANGED", "no bills given")
+    for p in picks:
+        c = cand.get(p.get("id"))
+        if not c or c["rev"] != p.get("rev") or c["side_digest"] != p.get("side_digest"):
+            raise StateError("CLEAN_CHANGED", f"bill {p.get('id')} changed or is no longer clean; nothing approved. "
+                                              "Look at the list again.")
+    done = []
+    for p in picks:
+        tv = tally_view(st, st.bill(p["id"]))
+        done.append(st.approve(p["id"], p["rev"], actor="user", via="clean_all", tally=tv["side"],
+                               note="approve all clean bills: zero flags, key fields read twice, Tally side without "
+                                    "warnings, supplier checked before"))
+    return {"approved": [d["bill"] for d in done]}
+
+
+STATUS_RANK = {"review": 0, "rejected": 1, "approved": 2, "posted": 3, "skipped": 4}
+TRIAGE_RANK = {"blocked": 0, "needs_review": 1, "auto_ok": 2}
+
+
+def review_order(b: dict) -> tuple:
+    """Flagged bills first, then the clean ones, then decided ones; invoice order within each."""
+    return (STATUS_RANK.get(b["status"], 5), TRIAGE_RANK.get(b.get("triage"), 1) if b["status"] == "review" else 0,
+            0 if b["status"] != "review" or b.get("flags") else 1, b.get("seq") or 0, b["id"])
+
+
 def search(st: State, kind: str, q: str, refetch: bool) -> dict:
     """Search the session's Tally lists. Nothing found: re-fetch from Tally once, then say it is missing."""
     L = posting.stored_lists(st)
@@ -284,6 +360,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, f.read_bytes(), "image/png") if f.is_file() else \
                     self._err(404, "NOT_FOUND", "no such page")
             with State(self.session) as st:
+                if u.path == "/api/messages":
+                    from ..messages import catalogue
+                    return self._json({"ok": True, "messages": catalogue()})
                 if u.path == "/api/version":
                     return self._json({"ok": True, "version": st.version()})
                 if u.path == "/api/state":
@@ -309,14 +388,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(409, e.code, e.message, e.detail)
 
     def _state(self, st: State) -> dict:
-        bills = st.bills()
+        bills = sorted(st.bills(), key=review_order)
         firm = _firm(st.profile)
         led = _tally_ledgers(st)
         meta_hash = st.profile_hash
         return {"ok": True, "overview": st.overview(), "bills": [bill_row(st, b) for b in bills],
                 "duplicates": duplicates(bills), "ledgers": ledgermap.mapping(bills, led, firm),
                 "firm": {"profile": st.profile, "hash": meta_hash, "locked": True},
-                "suggestions": st.suggestions(status="pending")}
+                "suggestions": st.suggestions(status="pending"), "clean": clean_candidates(st)}
 
     # ---------------------------------------------------------------- POST
 
@@ -371,6 +450,8 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/bill/([\w\-]+)/not_stock", path)
         if m:   # once per supplier and company: "these are expenses/consumables, not stock"
             return st.set_not_stock(m.group(1), confirm=bool(body.get("confirm")), actor="user")
+        if path == "/api/approve_clean":
+            return approve_clean(st, body.get("bills") or [])
         if path == "/api/bulk_approve":
             return bulk_approve(st, body.get("ref", ""), body.get("bills") or [])
         if path == "/api/help":

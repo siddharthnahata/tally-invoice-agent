@@ -2,6 +2,7 @@
 state/
 logs/
 out/
+trial_copies/
 templates.json
 *.pdf
 *.png

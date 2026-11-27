@@ -54,9 +54,9 @@ STEPS = [
          "check", "Every read and every posted voucher goes through Tally's HTTP server. Its version is recorded."),
     Step(4, "backup", "MANDATORY", "Backup of the real company (Alt+Y > Backup)", "record",
          "If anything goes wrong, the books can be restored. Live posting also needs a backup from the last 24 h."),
-    Step(5, "restore_copy", "MANDATORY", "Restore that backup into a SEPARATE folder (the trial copy)", "record",
+    Step(5, "restore_copy", "MANDATORY", "The trial copy in a SEPARATE folder (`tia copy-company`, or restore the backup)", "record",
          "The first posts go to a copy, never to the live books. Copy and live are never loaded together."),
-    Step(6, "mark_copy", "MANDATORY", "Mark the restored copy as TRIAL COPY in tia", "record",
+    Step(6, "mark_copy", "MANDATORY", "Mark the copy as TRIAL COPY in tia", "record",
          "tia then knows which company is the copy (a marker ledger only in the copy) and runs trial posts "
          "there first."),
     Step(7, "privacy", "MANDATORY", "Privacy notice acknowledged (scans are read by Claude; --offline exists)",
@@ -167,13 +167,18 @@ def check_dependencies() -> tuple[str, str, dict]:
     return "done", "all libraries installed" + ("" if in_venv else " (not in a virtual environment)"), extra
 
 
-def tally_version_info() -> tuple[dict | None, str | None]:
-    """(version, notice) of this computer's TallyPrime; recorded in setup.json (history kept)."""
-    from .tally.profile import read_tally_version, version_notice
+def tally_version_info(ts=None, company: str | None = None) -> tuple[dict | None, str | None]:
+    """(version, notice) of this computer's TallyPrime: the tally.exe file version and, when Tally reports it, the
+    release shown on Help > About. Recorded in setup.json (history kept)."""
+    from .tally.profile import read_release, read_tally_version, version_notice
     v = read_tally_version()
+    rel = read_release(ts, company)
+    if rel:
+        v = {**(v or {}), "release": rel}
     d = load()
     hist = d.setdefault("tally_versions", [])
-    if v and (not hist or hist[-1].get("exe_version") != v.get("exe_version")):
+    if v and (not hist or (hist[-1].get("exe_version"), hist[-1].get("release")) !=
+              (v.get("exe_version"), v.get("release"))):
         hist.append({**v, "recorded_at": _iso(_now())})
         save(d)
     return v, version_notice(v)
@@ -194,9 +199,10 @@ def check_tally(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, ts=None) -> 
         return "failed", f"Tally answers but the company list failed: {e.message}", {}
     if not cos:
         return "failed", "TallyPrime is running but no company is open: open one (Alt+F3 / F3) and check again.", {}
-    v, notice = tally_version_info()
-    return "done", (f"{len(cos)} compan{'y' if len(cos) == 1 else 'ies'} loaded; TallyPrime "
-                    f"{(v or {}).get('exe_version') or 'version not readable'}" + (f". {notice}" if notice else "")), {
+    from .tally.profile import describe
+    v, notice = tally_version_info(ts, cos[0]["name"])
+    return "done", (f"{len(cos)} compan{'y' if len(cos) == 1 else 'ies'} loaded; TallyPrime {describe(v)}"
+                    + (f". {notice}" if notice else "")), {
         "companies": [{"name": c["name"], "guid": c["guid"]} for c in cos], "tally_version": v,
         "version_notice": notice}
 
@@ -334,6 +340,20 @@ def record_restore(company: str, folder: str, *, live_data: str | None = None,
     return rec
 
 
+def record_copy_folder(company: str, guid: str, folder: str, *, source_data: str, source_folder: str, files: int,
+                       size: int, now: datetime | None = None) -> dict:
+    """Step 5 done by `tia copy-company`: the shut company's folder copied into `folder` (checked there)."""
+    d = load()
+    rec = {"company": company, "guid": guid, "folder": str(Path(folder).resolve()), "live_data": source_data,
+           "source_data": source_data, "source_folder": source_folder, "method": "copy-company", "files": files,
+           "size": size, "recorded_at": _iso(now or _now())}
+    d["restores"][guid] = rec
+    _set(d, BY_ID["restore_copy"], "done", f"{company!r} copied into {rec['folder']} (tia copy-company)",
+         company=company)
+    save(d)
+    return rec
+
+
 def restore_record(guid: str) -> dict | None:
     return load()["restores"].get(guid)
 
@@ -442,8 +462,8 @@ def status_report(d: dict | None = None) -> dict:
 
 def mark_done(ref: str | int, note: str = "") -> dict:
     s = _step(ref)
-    how = {"backup": "recorded with `tia setup backup`", "restore_copy": "recorded with `tia setup restore`",
-           "mark_copy": "recorded with `tia setup copy`", "privacy": "recorded with `tia setup privacy --acknowledge`"}
+    how = {"backup": "recorded with `tia setup backup`", "restore_copy": "recorded with `tia copy-company` or `tia setup restore`",
+           "mark_copy": "recorded with `tia copy-company --mark` or `tia setup copy`", "privacy": "recorded with `tia setup privacy --acknowledge`"}
     if s.kind != "record" or s.id in how:
         raise SetupError("SETUP_STEP_CHECKED", f"step {s.n} ({s.title}) is "
                          + how.get(s.id, "checked by the tool: run `tia setup check --step " + str(s.n) + "`"))

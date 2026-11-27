@@ -23,7 +23,10 @@ from .calibrate import MODES, CalibrationGateError
 
 BUILTIN = {
     "name": "tia built-in posting profile v1",
-    "proven_on": {"product": "TallyPrime", "exe_version": "1.1.7.0", "dates": "2026-11-24 to 2026-11-26",
+    # release: what TallyPrime's Help > About screen shows; None until the author records it (the file version
+    # of tally.exe is what Windows reports and may differ from the release number on that screen)
+    "proven_on": {"product": "TallyPrime", "exe_version": "1.1.7.0", "release": None,
+                  "dates": "2026-11-24 to 2026-11-26",
                   "evidence": "calibrate 52/52, calibrate-item 114/114 (incl. 3 companies loaded), CAL-ACC/007 and "
                               "CAL-ITEM/001/003/005 GST status Included, CAL-ITEM/005 taxable 24,461.00 read by the "
                               "user, E2E blank-HSN vouchers Included"},
@@ -94,13 +97,55 @@ def read_tally_version() -> dict | None:
             "file": Path(path).name}
 
 
+# TDL $$SysInfo parameters tried in turn for the release shown on Help > About (unverified on a live Tally:
+# whichever answers with a number is used; none answering just means "not readable")
+RELEASE_FORMULAS = ("$$SysInfo:Version", "$$SysInfo:ReleaseNumber", "$$SysInfo:ProductVersion")
+_release_cache: dict[tuple, str | None] = {}
+
+
+def read_release(ts, company: str | None) -> str | None:
+    """The TallyPrime release as Tally itself reports it (e.g. "TallyPrime Release 4.1"), asked over its HTTP
+    server (read-only); None if Tally does not report one. Cached per Tally host:port for this process."""
+    if ts is None or not company:
+        return None
+    key = (getattr(ts, "host", None), getattr(ts, "port", None))
+    if key in _release_cache:
+        return _release_cache[key]
+    out = None
+    for i, f in enumerate(RELEASE_FORMULAS):
+        try:
+            val = (ts._compute(company, f"release{i}", f) or "").strip()
+        except Exception:  # noqa: BLE001 - an unknown parameter or old Tally: try the next, never fail
+            val = ""
+        if any(ch.isdigit() for ch in val) and len(val) <= 80:
+            out = val
+            break
+    _release_cache[key] = out
+    return out
+
+
+def describe(v: dict | None) -> str:
+    """Both numbers, e.g. "TallyPrime Release 4.1 (tally.exe file version 1.1.7.0)"."""
+    v = v or {}
+    exe = f"tally.exe file version {v['exe_version']}" if v.get("exe_version") else "tally.exe version not readable"
+    rel = v.get("release")
+    return f"{rel} ({exe})" if rel else f"release not reported by Tally (Help > About shows it); {exe}"
+
+
 def version_notice(v: dict | None) -> str | None:
-    """One line when this install's Tally differs from the one the profile was proven on (never a block)."""
-    want = BUILTIN["proven_on"]["exe_version"]
-    if not v or not v.get("exe_version"):
+    """One line when this install's Tally differs from the one the profile was proven on (never a block).
+    Compares the release when both sides know it, the tally.exe file version otherwise."""
+    want = BUILTIN["proven_on"]
+    proven = (f"{want['release']} (tally.exe {want['exe_version']})" if want.get("release")
+              else f"tally.exe {want['exe_version']}")
+    if not v or not (v.get("exe_version") or v.get("release")):
         return (f"Note: could not read this computer's TallyPrime version; tia's posting profile was proven on "
-                f"TallyPrime {want}. The trial posts on your copy check it.")
-    if v["exe_version"] != want:
-        return (f"Note: this TallyPrime is {v['exe_version']}; tia's posting profile was proven on {want}. "
+                f"{proven}. The trial posts on your copy check it.")
+    if want.get("release") and v.get("release"):
+        differs = v["release"] != want["release"]
+    else:
+        differs = v.get("exe_version") != want["exe_version"]
+    if differs:
+        return (f"Note: this TallyPrime is {describe(v)}; tia's posting profile was proven on {proven}. "
                 "The first post of each kind on your trial copy checks it before anything reaches live books.")
     return None

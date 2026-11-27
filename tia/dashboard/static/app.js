@@ -40,12 +40,31 @@ async function api(path, body) {
   if (!j.ok) throw j;
   return j;
 }
+// Plain-language messages (tia/messages.py): a sentence + the exact fix steps; the code only under "Details".
+let MSG = {};
+async function loadMessages() { try { MSG = (await api("/api/messages")).messages; } catch (e) { MSG = {}; } }
+function explainCode(code, msg) {
+  const m = MSG[code];
+  if (m) return m;
+  let say = String(msg || "Something needs attention.").trim();
+  say = say.charAt(0).toUpperCase() + say.slice(1);
+  return { say: /[.!?]$/.test(say) ? say : say + ".", fix: ["Click “Ask AI” (or ask in chat): the AI explains this case."] };
+}
+const fixList = (fix) => (fix && fix.length ? `<ol class="fix">${fix.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : "");
+const codeDetails = (code, msg) => (code ? `<details class="codes"><summary>Details</summary><span class="mono">${esc(code)}</span>${msg ? ": " + esc(msg) : ""}</details>` : "");
+function explainHtml(code, msg, fallback) {
+  const m = explainCode(code, msg || fallback);
+  return `<div class="say">${esc(m.say)}</div>${fixList(m.fix)}${codeDetails(code, msg)}`;
+}
 function toast(msg, ms = 4000) {
-  const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden");
+  const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden", "err");
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), ms);
 }
-function showErr(e) {
-  toast(`${e.code || "ERROR"}: ${e.error || e}`, 7000);
+function showErr(e) {   // stays until clicked: the user reads the steps
+  const t = $("#toast");
+  clearTimeout(toast._t);
+  t.innerHTML = explainHtml(e.code || "", e.error || String(e)) + `<div class="muted close">Click to close</div>`;
+  t.classList.remove("hidden"); t.classList.add("err");
   if (e.code === "STALE_BILL" && S.billId) openBill(S.billId);
 }
 
@@ -64,7 +83,7 @@ async function poll() {
   } catch (e) {
     $("#live").classList.add("stale");
     $("#live").textContent = e.code === "FIRM_PROFILE_TAMPERED" ? "● firm profile tampered" : "● offline";
-    if (e.code) $("#banner").textContent = `${e.code}: ${e.error}`, $("#banner").classList.remove("hidden");
+    if (e.code) $("#banner").innerHTML = explainHtml(e.code, e.error), $("#banner").classList.remove("hidden");
   }
 }
 async function loadState() {
@@ -118,7 +137,7 @@ function overview() {
   </div>
   <div class="grid2">
     <div class="panel"><h3>Blockers</h3>${o.blockers.length ? `<table>${o.blockers.map((b) =>
-      `<tr class="click" data-bill="${esc(b.bill)}"><td>${esc(b.bill)}</td><td class="muted">${esc((b.pages || []).map((p) => "p." + p).join("+"))}</td><td>${chip(b.code, "block")}</td><td>${esc(b.msg)}</td></tr>`).join("")}</table>` : `<div class="empty">No blockers.</div>`}</div>
+      `<tr class="click" data-bill="${esc(b.bill)}"><td>${esc(b.bill)}</td><td class="muted">${esc((b.pages || []).map((p) => "p." + p).join("+"))}</td><td>${esc(explainCode(b.code, b.msg).say)}</td></tr>`).join("")}</table>` : `<div class="empty">No blockers.</div>`}</div>
     <div class="panel"><h3>Last checks</h3><table>${checks}</table>
       <p class="muted">Tally checks, posting and reports are started from chat: ask the AI.</p></div>
   </div>`;
@@ -151,7 +170,7 @@ function bills() {
       <td>${esc(b.seller || "—")}<div class="muted mono">${esc(b.seller_gstin || "")}</div></td>
       <td>${esc(b.invoice_no || "—")}</td><td>${esc(b.invoice_date || "—")}</td><td class="num">${inr(b.total)}</td>
       <td>${chip(b.status)} ${b.status === "review" ? triageChip(b.triage) : ""}</td>
-      <td>${b.blockers.map((c) => chip("✗ " + c, "block")).join(" ")} ${b.warnings ? chip("⚠ " + b.warnings, "warn") : ""} ${b.suggestions ? chip("AI " + b.suggestions, "info") : ""}</td>
+      <td>${b.blockers.length ? `<span class="chip block" title="${esc(b.blockers.map((c) => explainCode(c).say).join(" | "))}">✗ ${b.blockers.length} to fix</span>` : ""} ${b.warnings ? chip("⚠ " + b.warnings, "warn") : ""} ${b.suggestions ? chip("AI " + b.suggestions, "info") : ""}</td>
       <td><span class="src ${esc(b.source)}">${esc(b.source)}</span></td></tr>`).join("") || `<tr><td colspan="9" class="empty">No bills match.</td></tr>`}</tbody>
   </table></div>`;
 }
@@ -208,8 +227,8 @@ function post() {   // "Ready to post": read-only. Posting is started from chat.
   const rows = r.bills.map((b) => `<tr class="click" data-bill="${esc(b.id)}"><td class="mono">${esc(b.id)}</td><td>${esc(b.seller || "")}</td>
     <td>${esc(b.invoice_no || "")}</td><td>${esc(modeLbl[b.mode] || "—")}</td><td class="num">${inr(b.total)}</td>
     <td>${b.status === "posted" ? chip("posted", "ok") + (b.post && b.post.readback && !b.post.readback.ok ? " " + chip("read-back failed", "bad") : "")
-        : b.problem ? chip(b.problem.code, "bad") + ` <span class="muted">${esc(b.problem.msg)}</span>`
-        : b.post && b.post.status === "failed" ? chip("last post failed: " + (b.post.code || ""), "bad")
+        : b.problem ? chip("not ready", "bad") + ` <span class="muted">${esc(explainCode(b.problem.code, b.problem.msg).say)}</span>`
+        : b.post && b.post.status === "failed" ? chip("last post failed", "bad") + ` <span class="muted">${esc(explainCode(b.post.code, b.post.error).say)}</span>`
         : b.post && b.post.status === "unknown" ? chip("post outcome unknown: check Tally", "warn") : chip("ready", "ok")}</td></tr>`).join("");
   return `<div class="cards">
       <div class="card"><div class="k">Ready to post</div><div class="v">${r.count}</div></div>
@@ -248,38 +267,10 @@ const editable = (b) => ["review", "rejected"].includes(b.status);
 const MODE_LBL = { accounting_invoice: "Accounting invoice", item_invoice: "Item invoice" };
 const ZOOMS = [0.5, 0.75, 1, 1.5, 2, 3];
 
-// plain-language warnings (the rule code stays in Details)
-const PLAIN = {
-  MISSING_INVOICE_NO: "Invoice number is empty: type it from the scan.",
-  MISSING_INVOICE_DATE: "Invoice date is empty: type it from the scan.",
-  MISSING_TAXABLE_TOTAL: "Taxable value is empty: type it from the scan.",
-  MISSING_TOTAL: "Invoice total is empty: type it from the scan.",
-  MISSING_SELLER_GSTIN: "Seller GSTIN is empty: type it from the scan.",
-  SELLER_GSTIN_INVALID: "Seller GSTIN is not a valid GSTIN: check it against the scan.",
-  SELLER_GSTIN_UNREADABLE: "Seller GSTIN couldn't be read clearly: check it against the scan.",
-  BUYER_GSTIN_UNREADABLE: "Your GSTIN wasn't read from the bill: check the bill is addressed to your firm.",
-  BUYER_GSTIN_WAS_SELLER: "The buyer GSTIN that was read is the seller's: check the buyer GSTIN.",
-  BUYER_NAME_MISMATCH: "The buyer name doesn't look like your firm's name: check it.",
-  WORDS_MISMATCH: "Total in words doesn't match the total: check the total.",
-  BILL_ARITH_ERROR: "The amounts don't add up (taxable + tax + round off ≠ total): check them against the scan.",
-  ITEMS_SUM_MISMATCH: "The line items don't add up to the taxable value: check the lines.",
-  QTY_RATE_MISMATCH: "A line's qty × rate doesn't give its value: check the lines.",
-  ROUND_OFF_MISMATCH: "Round off doesn't fit the other amounts: check it.",
-  CGST_SGST_DIFFER: "CGST and SGST are different: check both.",
-  AMOUNT_INFERRED: "An amount wasn't printed and was worked out: check it.",
-  HANDWRITTEN: "Handwritten bill: check every value against the scan.",
-  POSSIBLE_DUPLICATE_CONFLICT: "Another bill has the same invoice number with different amounts: compare them in Duplicates.",
-  DUPLICATE: "This bill looks like a duplicate of another one.",
-  ALREADY_IN_TALLY: "This invoice is already in Tally.",
-  SELLER_GSTIN_CANCELLED: "The seller's GSTIN was cancelled on or before the bill date.",
-  LEDGER_HSN_BLANK: "The purchase ledger has no HSN, so Tally's HSN summary won't show this bill's codes.",
-  GOODS_NOT_IN_STOCK: "Booked as an accounting invoice: these goods won't enter stock.",
-  PURCHASE_LEDGER_MISSING: "Choose a purchase ledger in the Tally box.",
-  TAX_LEDGER_MISSING: "A tax ledger isn't chosen: open Details › Tally.",
-  TALLY_LISTS_NOT_LOADED: "Tally's ledger list isn't loaded yet: ask the AI to load it.",
-};
+// plain-language warnings: tia/messages.py via /api/messages (the rule code stays in Details)
 const cap = (s) => { s = String(s || ""); return s.charAt(0).toUpperCase() + s.slice(1); };
-const plain = (f) => PLAIN[f.code] || cap(f.msg);
+const plain = (f) => (MSG[f.code] ? MSG[f.code].say : cap(f.msg));
+const plainFix = (f) => fixList((MSG[f.code] || {}).fix);
 
 const order = () => (S.data.bills || []).map((b) => b.id);
 const firstToReview = () => ((S.data.bills || []).find((b) => b.status === "review") || (S.data.bills || [])[0] || {}).id;
@@ -431,7 +422,7 @@ function strip(b, T, blockers) {
   (b.flags || []).forEach((f, i) => {
     if (f.severity === "info" || ov[f.code]) return;
     const blk = f.severity === "block";
-    items.push(`<div class="w ${blk ? "block" : "warn"}"><span>${blk ? "✗" : "!"}</span><div>${esc(plain(f))}</div>
+    items.push(`<div class="w ${blk ? "block" : "warn"}"><span>${blk ? "✗" : "!"}</span><div>${esc(plain(f))}${plainFix(f)}</div>
       <div class="acts">${blk && b.status !== "posted" ? `<a data-override="${esc(f.code)}">Override…</a>` : ""}<a data-ask="${i}">Ask AI</a></div></div>`);
   });
   T.warnings.forEach((w, i) => {
@@ -440,17 +431,17 @@ function strip(b, T, blockers) {
       ? (w.severity === "block" ? `<button class="btn small primary" data-notstock="1">These are expenses/consumables, not stock</button>`
         : `<a data-notstock="0">Undo for this supplier</a>`) : "";
     items.push(`<div class="w ${w.severity === "block" ? "block" : "warn"}"><span>${w.severity === "block" ? "✗" : "!"}</span>
-    <div>${esc(w.code === "GOODS_NOT_IN_STOCK" ? cap(w.msg) : (PLAIN[w.code] || cap(w.msg)))}</div><div class="acts">${ns}<a data-askw="${i}">Ask AI</a></div></div>`);
+    <div>${esc(w.code === "GOODS_NOT_IN_STOCK" ? cap(w.msg) : plain(w))}${plainFix(w)}</div><div class="acts">${ns}<a data-askw="${i}">Ask AI</a></div></div>`);
   });
   if (b.copy_post && !b.post) {
     const c = b.copy_post;
     items.unshift(c.status === "posted" ? `<div class="w ok"><span>✓</span><div>Posted to the TRIAL COPY${c.readback && !c.readback.ok ? ", but the read-back found problems: " + esc(c.readback.problems.join("; ")) : " and read back correctly"}. It is still approved for the live company.</div></div>`
-      : `<div class="w block"><span>✗</span><div>The post to the TRIAL COPY ${esc(c.status)}: ${esc(c.error || c.code || "")}</div></div>`);
+      : `<div class="w block"><span>✗</span><div>The post to the TRIAL COPY ${esc(c.status === "unknown" ? "may or may not have reached Tally (no answer in time)" : "did not go through")}.${explainHtml(c.code, c.error)}</div></div>`);
   }
   if (b.post) {
     const p = b.post;
     items.unshift(p.status === "posted" ? `<div class="w ok"><span>✓</span><div>Posted to Tally${p.readback && !p.readback.ok ? ", but the read-back found problems: " + esc(p.readback.problems.join("; ")) : " and read back correctly"}.</div></div>`
-      : `<div class="w block"><span>✗</span><div>The last post ${esc(p.status)}: ${esc(p.error || p.code || "")}</div></div>`);
+      : `<div class="w block"><span>✗</span><div>The last post ${esc(p.status === "unknown" ? "may or may not have reached Tally (no answer in time): look in the Day Book, never post it again" : "did not go through")}.${explainHtml(p.code, p.error)}</div></div>`);
   }
   if (!items.length) items.push(`<div class="w ok"><span>✓</span><div>Nothing to fix. Check the highlighted values against the scan, then approve.</div></div>`);
   return `<div class="strip">${items.join("")}</div>`;
@@ -499,6 +490,25 @@ function details(b, T) {
   </div>`;
 }
 
+function cleanBar() {   // "Approve all N clean bills": one click, one user approval per bill
+  const c = S.data.clean || { bills: [], waiting: [] };
+  const wait = (c.waiting || []).reduce((a, w) => a + w.bills.length, 0);
+  if (!c.bills.length && !wait) return "";
+  const cleanIds = new Set(c.bills.map((x) => x.id));
+  const flaggedLeft = (S.data.bills || []).filter((x) => x.status === "review" && !cleanIds.has(x.id)).length;
+  if (flaggedLeft && S.bill && !cleanIds.has(S.bill.bill.id))   // flagged bills first; the clean ones wait at the end
+    return c.bills.length ? `<div class="cleanbar muted">${c.bills.length} clean bill(s) wait at the end of the list: after the ${flaggedLeft} bill(s) that need a look, approve them in one click.</div>` : "";
+  const conf = Date.now() < S.cleanUntil;
+  const list = c.bills.map((x) => `<tr class="click" data-bill="${esc(x.id)}"><td>${esc(x.seller || "")}</td><td>${esc(x.invoice_no || "")}</td><td>${esc(x.date || "")}</td><td class="num">${inr(x.total)}</td></tr>`).join("");
+  return `<div class="cleanbar">
+    ${c.bills.length ? `<div class="row"><div class="grow"><b>${c.bills.length} clean bill(s)</b> · ${inr(c.total)}
+      <div class="muted">No warnings of any kind, every key value read twice, Tally box complete, supplier already checked by you.</div></div>
+      <button class="btn primary" id="cleanyes">${conf ? `Confirm: approve ${c.bills.length} bill(s) · ${inr(c.total)}` : `Approve all ${c.bills.length} clean bills`}</button></div>
+      <details><summary>Show the ${c.bills.length} bill(s)</summary><table>${list}</table></details>` : ""}
+    ${wait ? `<div class="muted">${wait} more clean bill(s) are from supplier(s) you have not checked yet: open one bill of each (${(c.waiting || []).map((w) => `<a href="#" data-bill="${esc(w.open_first)}">${esc(w.seller || w.gstin)}</a>`).join(", ")}) and approve it on its own; the rest then join this list.</div>` : ""}
+  </div>`;
+}
+
 function bulkPanel() {
   const k = S.bill.bulk;
   if (!k || !k.bills.length) return "";
@@ -531,6 +541,7 @@ function reviewHtml() {
       <div class="pages">${(b.page_images || []).map((src) => `<img src="/page/${esc(src.split(/[\\/]/).pop())}?t=${esc(TOKEN)}" alt="scan page" style="width:${z * 100}%">`).join("") || '<div class="empty">No scan image.</div>'}</div>
     </div>
     <div class="rv-form">
+      ${cleanBar()}
       ${strip(b, T, blockers)}
       <div class="sec"><h3>Seller</h3><div class="fgrid">${fld(b, "seller.name", "Name")}${fld(b, "seller.gstin", "GSTIN")}</div>
         ${b.layout ? `<div class="muted" title="Positions learned from bill ${esc(b.layout.from_bill || "")}; fields read the same there need no second look by the AI. A layout reading is never an approval.">Read using saved layout from ${esc(fmtDay(b.layout.learned_at))}</div>` : ""}</div>
@@ -618,6 +629,8 @@ async function rejectClick() {
 function step(d) { const ids = order(), i = ids.indexOf(S.billId); if (ids[i + d]) go(ids[i + d]); }
 
 document.addEventListener("click", async (ev) => {
+  const tt = ev.target.closest("#toast");
+  if (tt && !ev.target.closest("summary")) { tt.classList.add("hidden"); return; }
   const t = ev.target.closest("button, tr, a, .card, img, [data-edit], [data-pick], [data-tedit]");
   if (!t) return;
   if (t.tagName === "A") ev.preventDefault();
@@ -635,6 +648,11 @@ document.addEventListener("click", async (ev) => {
   if (t.id === "yes") return approveClick();
   if (t.id === "no") return rejectClick();
   if (t.id === "dtoggle") { S.details = !S.details; return renderBill(); }
+  if (t.id === "cleanyes") {
+    const c = S.data.clean;
+    if (Date.now() < S.cleanUntil) { S.cleanUntil = 0; return act("/api/approve_clean", { bills: c.bills.map((x) => ({ id: x.id, rev: x.rev, side_digest: x.side_digest })) }, `Approved ${c.bills.length} clean bill(s)`); }
+    S.cleanUntil = Date.now() + 5000; renderBill(); setTimeout(() => { if (S.bill) renderBill(); }, 5100); return;
+  }
   if (t.id === "bulkyes") {
     const k = S.bill.bulk;
     if (Date.now() < S.bulkUntil) { S.bulkUntil = 0; return act("/api/bulk_approve", { ref: k.ref, bills: k.bills.map((x) => ({ id: x.id, rev: x.rev, side_digest: x.side_digest })) }, `Approved ${k.bills.length} bill(s)`); }
@@ -695,4 +713,4 @@ document.addEventListener("keydown", (ev) => {
 });
 
 document.querySelectorAll("#tabs button").forEach((b) => (b.dataset.label = b.textContent));
-poll(); setInterval(poll, 2000);
+loadMessages().then(() => { poll(); setInterval(poll, 2000); });

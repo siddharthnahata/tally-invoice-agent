@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.1-beta (2026-11-27)
+
+- easier start without safety loss
+  - tia copy-company: copies the shut company's data folder into a separate trial folder and says exactly how to load it; marks it TRIAL COPY after your yes, never in the live folder
+  - tia start: "post the bills in <folder>" picks the company from the bills' buyer GSTIN and asks one line; asks only if none or several match
+  - dashboard: bills that need a look first; "Approve all N clean bills" (one click, recorded per bill as your approval)
+  - TRIAL COPY: the ledgers a batch needs are one list, created with the same yes as the post
+  - every error and warning: a plain sentence plus exact fix steps; codes only under Details
+  - the TallyPrime release is read from Tally where possible and shown with the tally.exe file version
+
 ## v0.4.0-beta (2026-11-27)
 
 - Copy-first: built-in posting profile, trial posts on a restored TRIAL COPY, 7-step setup; calibration optional

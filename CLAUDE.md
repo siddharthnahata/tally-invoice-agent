@@ -32,7 +32,8 @@ the last 20 events. Answer from that; read one bill with `tia state bill --sessi
   `--confirm`). Never create stock items, units or godowns in a real company (the only exception: the calibration
   masters on the **test** company of the optional advanced check, `tia tally calibrate-masters`, after showing the
   list and a yes); never delete or alter existing vouchers. The only setup write is the TRIAL COPY marker ledger
-  (`tia setup copy --confirm`), in the restored copy loaded alone, after the user's yes.
+  (`tia setup copy --confirm` or `tia copy-company --mark --confirm`), in the copy loaded alone, after the user's
+  yes. `tia copy-company` only reads the live company's folder (shut in Tally) and writes a new trial folder.
 - **Never answer a supplier's stock question yourself.** "These are expenses/consumables, not stock"
   (`GOODS_NOT_IN_STOCK`) is the user's click in the dashboard, once per supplier and company.
 - **Never modify this tool**: no code, no files under `state/` or `logs/`, no calibration files, no retries of a
@@ -52,32 +53,45 @@ the last 20 events. Answer from that; read one bill with `tia state bill --sessi
 
 ### Batch steps
 
-1. **Company.** Ask which company; it must be open in TallyPrime (`tia tally companies` arrives in build step 6).
-2. `tia session new --company "<name>" --id <S>`: show the draft firm profile (name, GSTIN, state, registration,
-   voucher type, round-off ledger) and ask the user to confirm it. Then `tia session lock --session <S> --confirm`.
+**One sentence starts a batch:** "post the bills in <folder>" (or "start a batch" + a folder) = steps 1-6.
+
+1. **Start + company.** `tia start "<folder>"` (add `--offline` if the user says scans must not leave the machine).
+   It reads the scans, matches the bills' buyer GSTIN to the companies open in TallyPrime and prints ONE line
+   (`confirm_line`: company, GSTIN, state, registration, voucher type, how many bills are addressed to it). Read
+   that line to the user. `status` `choose_company` / `choose_registration` / `profile_incomplete`: ask them the
+   `ask` question and run `then` with their answer (`--company`, `--gstin`, `--voucher-type`); never pick for them.
+2. On their yes: `tia start --session <S> --confirm`. It locks the firm profile, reads the scans into the batch
+   (the OCR is reused), validates and loads Tally's lists. Follow its `ai_next` (steps 4-6 below). Manual route,
+   still valid: `tia session new` → show → `tia session lock --confirm` → `tia extract` → `tia tally lists`.
 3. **Which company is open: the TRIAL COPY or live?** `tia tally plan` says (`target`). Each company GUID has
    trial posts per mode (`tia tally trial status --session <S>`): accounting invoice, accounting invoice into a
    ledger without HSN, item invoice, item invoice with charges. A mode not yet proven must be tried on the copy
    first (see step 11). No test company or calibration is needed (that is the optional advanced check in
    `SETUP_FOR_AI.md`).
-4. `tia extract --session <S> <files or folder>` (add `--offline` if the user says scans must not leave the
-   machine). Then `tia dashboard --session <S>` and give the user the URL it prints.
-5. `tia tally lists --session <S>`: loads ledgers, stock items, godowns and voucher types for the dashboard's
-   search and the automatic proposals.
-6. **Scan reading** (below), unless the session is `--offline`.
+4. **Scan reading** (below), unless the session is `--offline`.
+5. **Ledgers** (below, "propose from precedent"): for every bill whose Tally side has a ✗ or a missing value.
+6. `tia dashboard --session <S>` (run it in the background): it opens the review page in the default browser. Give
+   the user the URL it prints too, and say what you filled in, what you could not read, and which questions are
+   theirs.
 7. **Portal (optional, ask first).** "I can check the sellers' GSTINs and your GSTR-2B on the GST portal. A browser
    window opens and you log in there yourself (username, password, captcha); I never see them. OK?" On yes:
    `tia portal check --session <S>`. Then follow **2B results** below. If it reports
    "Portal session may still be open", tell the user to log out on the portal.
-8. **Ledgers** (below): for every bill whose Tally side has a ✗ or a missing value.
-9. The user reviews in the dashboard. After they approve a bill that they **reviewed on its own**, run
-   `tia mapping learn --session <S> --bill <id>` so the next bills from that supplier are proposed the same way.
-   Tell them about the "Same supplier, zero flags → Approve all" panel; it only lists bills with no flags, no
-   pending suggestions and no Tally-side warnings.
+8. (Ledgers were step 5; re-run it for bills the user changed.)
+9. The user reviews in the dashboard: bills that need a look come first. After they approve a bill that they
+   **reviewed on its own**, run `tia mapping learn --session <S> --bill <id>` (it refuses bills approved together:
+   `NOT_REVIEWED_ALONE`). Tell them about **"Approve all N clean bills"**: one click, one user approval per bill;
+   it lists only bills with zero flags, every key value read twice, nothing pending, a Tally side without
+   warnings, from a supplier they already checked on its own (the others say "open one bill of this supplier").
+   Never click it or call it for them.
 10. `tia tally plan --session <S>`: show the user the target (TRIAL COPY / LIVE company), the ready count, total,
     `will_post` (a trial posts ONE bill: `trial`), held bills, any refused bill with its reason, `version_notice`
-    (one line, not a block) and `masters_to_create`. Masters: `tia tally masters --session <S>` → show the list →
-    on yes, `--confirm`.
+    (one line, not a block) and `masters_to_create`. Masters:
+    - **TRIAL COPY:** when the plan has `with_masters`, show its ledger list and ask its `question` ("Create these N
+      ledger(s) … and post M voucher(s) there? (yes/no)"). On yes: `tia tally post --session <S> --with-masters
+      --confirm` (this one yes covers the ledgers and the post; step 11's question is not asked again).
+    - **Live company:** unchanged: `tia tally masters --session <S>` → show the list → on yes, `--confirm` (backup
+      gate), then step 11. `--with-masters` is refused there (`MASTERS_SEPARATE_ON_LIVE`).
 11. Only when the user says **"post"**: ask "Post N vouchers to <Company> (<TRIAL COPY | LIVE company>)? (yes/no)",
     N = `will_post`. On yes: `tia tally post --session <S> --confirm`. Report per bill: posted / failed / unknown /
     held, read-back OK or not, stock movement (item invoices). For `unknown` (timeout): tell the user to look in
@@ -170,8 +184,10 @@ spaces/case or the same IRN, total/taxable/tax each within ₹1, one row, one bi
 
 ### Error table
 
-Every command prints JSON with `ok`, and on failure `code` and `error`. Find the code here; tell the user the
-meaning and the fix in plain words. Do not work around it.
+Every command prints JSON with `ok`, and on failure `code`, `error`, and **`say` + `fix`**: the plain sentence and
+the exact fix steps (Tally menu paths) from `tia/messages.py`, the same the dashboard shows. Read `say` and `fix` to
+the user; the code is for you (the dashboard shows it only under Details). The table adds what to check. Do not
+work around it.
 
 | Code | Meaning | Fix | Check in state |
 |---|---|---|---|
@@ -192,6 +208,17 @@ meaning and the fix in plain words. Do not work around it.
 | `RESTORE_NEEDS_BACKUP` / `RESTORE_NOT_RECORDED` | Restore before a recorded backup / marking before a recorded restore | Do setup step 4 / step 5 first | `tia setup` |
 | `COPY_FOLDER_NOT_SEPARATE` / `COPY_FOLDER_MISMATCH` / `RESTORE_NOT_TODAY` / `RESTORE_FOLDER_MISSING` | Restore folder is the backup/live folder / differs from step 5 / has nothing restored today / does not exist | Restore again into a new empty folder (Alt+Y > Restore) | `state/setup.json` restores |
 | `COPY_MARK_FAILED` | The marker ledger did not read back after import | Report it; the user checks the copy in Tally | `logs/tally_*.xml.log` |
+| `COMPANY_IS_LOADED` | copy-company: the company is open in Tally (or its files are in use) | User: Alt+K > Shut that company, Tally stays running; run again | `tia tally companies` |
+| `COPY_IS_LIVE_FOLDER` | --mark: Tally holds the LIVE folder's files, not the copy's | User shuts it and loads the copy from the trial folder (`how_to_load`) | `state/setup.json` restores |
+| `COPY_NOT_LOADED` | --mark: the copy is not open | User loads it from the trial folder (`how_to_load`) | same |
+| `DATA_FOLDER_NOT_FOUND` / `COMPANY_FOLDER_NOT_FOUND` | No `Data=` in tally.ini / no single company folder there with this GUID | Ask the user for the data path (Alt+K > Select shows it): `--data` | tally.ini next to tally.exe |
+| `COMPANY_GUID_UNKNOWN` | tia never saw this company open | Setup step 4 first (company open, `tia setup backup`) | `state/setup.json` backups |
+| `COPY_FOLDER_EXISTS` / `NOT_ENOUGH_SPACE` / `COPY_FAILED` | Target folder not empty / no space / copy failed (partial copy removed; live folder only read) | Another `--to` folder, free space, or shut the company and retry | — |
+| `MASTERS_SEPARATE_ON_LIVE` | `--with-masters` on the live company | `tia tally masters` (list, yes, `--confirm`), then post | plan `target` |
+| `NO_COMPANY_MATCH` / `SEVERAL_COMPANIES_MATCH` (start `status` `choose_company`) | No / several open companies are the bills' buyer | Ask the user which company; `tia start --session <S> --company "<name>"` | `buyer_gstins`, `matches` |
+| `START_NOT_FOUND` / `NO_INPUTS` | `tia start --confirm` without a first step / no scans named | Run `tia start "<folder>"` first | `state/_start-<S>/start.json` |
+| `CLEAN_CHANGED` | "Approve all clean bills": a listed bill changed; nothing approved | The user looks at the list again | dashboard |
+| `NOT_REVIEWED_ALONE` | `mapping learn` on a bill approved together with others | Learn from a bill the user reviewed on its own | events `approved` via |
 | `NOT_CALIBRATED` / `MODE_NOT_CALIBRATED` / `GST_STATUS_NOT_CALIBRATED` | Only from the optional advanced check (calibration commands) | Follow `SETUP_FOR_AI.md` › Advanced check, or skip it | `state/tally_calibration.json` `modes` |
 | `CHARGES_NOT_CALIBRATED` | A bill with freight/charges in accounting-invoice mode (outside the built-in profile) | Ask the user: item-invoice mode, or enter this bill by hand in Tally | plan: the bill's `code` |
 | `LEDGER_GST_NOT_APPLICABLE` | The debit ledger has GST applicability off; GST would fall outside the return | Suggest a GST-ready ledger, or the user updates that ledger's GST details | dashboard › Tally side warnings |
@@ -451,3 +478,4 @@ where that code is first written, not retrofitted later.
 | 11 | First-run onboarding: `SETUP_FOR_AI.md`, `tia setup` (9-step resumable checklist, `state/setup.json`), backup gate (`BACKUP_REQUIRED` / `BACKUP_TOO_OLD` for post and masters; test company exempt) | done |
 | 12 | v0.3: calibration dates in the test company's period, `calibrate-masters` (test company only), blank-HSN step, `--step guide`; supplier layout memory (`tia/layout.py`); one-time not-stock confirmation per supplier | done (masters XML and blank-HSN not run live yet) |
 | 13 | v0.4 copy-first: 7-step `tia setup` (backup → restore into a separate folder → mark TRIAL COPY → privacy), built-in posting profile + Tally version notice, trial posts per company GUID and mode (`tia tally trial …`), live gate = backup 24 h + passed trials; calibration optional | done (marker ledger, restore checks, version reading and trial flow not run live yet) |
+| 14 | v0.4.1: `tia copy-company` (shut company's folder → trial folder, found by GUID in Company.1800; in-use probe; `--mark`), `tia start` (buyer-GSTIN company pick, one-line confirm, OCR reused), "Approve all N clean bills" (flagged first; supplier checked on its own first), `--with-masters` on the TRIAL COPY, `tia/messages.py` (say + fix for every code, CLI and dashboard), TallyPrime release read via `$$SysInfo`, release script subject = first changelog line | done (copy-company/--mark, release reading and "Specify Path" labels not run live) |

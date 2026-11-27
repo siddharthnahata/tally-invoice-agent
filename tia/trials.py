@@ -217,7 +217,7 @@ def mark_copy(company: str, folder: str, *, confirm: bool, ts) -> dict:
     from .tally import masters as M
     comps = ts.companies()
     if len(comps) != 1:
-        raise SetupError("OTHER_COMPANIES_LOADED", "load ONLY the restored copy in TallyPrime (F1 > Shut Company for "
+        raise SetupError("OTHER_COMPANIES_LOADED", "load ONLY the restored copy in TallyPrime (Alt+K > Shut for "
                          "the others, the live company above all), then run this again",
                          {"loaded": [c["name"] for c in comps]})
     c = comps[0]
@@ -231,6 +231,9 @@ def mark_copy(company: str, folder: str, *, confirm: bool, ts) -> dict:
     if Path(folder).resolve() != Path(rr["folder"]):
         raise SetupError("COPY_FOLDER_MISMATCH", f"the copy was restored into {rr['folder']!r}, not {folder!r}: "
                          "check the data path shown in Tally's company list")
+    if rr.get("source_folder"):                     # made by `tia copy-company`: never mark the live folder
+        from .copycompany import check_loaded_copy
+        check_loaded_copy(rr)
     has = MARKER in ts.ledgers(company)
     plan = {"company": company, "guid": guid, "folder": rr["folder"], "marker": {
         "ledger": MARKER, "under": MARKER_PARENT, "why": "only the copy carries it, so tia can tell the copy from "

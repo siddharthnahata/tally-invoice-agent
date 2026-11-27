@@ -14,6 +14,9 @@ from .tally.client import DEFAULT_HOST, DEFAULT_PORT, home
 
 
 def _emit(obj: dict) -> int:
+    if not obj.get("ok") and obj.get("code") and "say" not in obj:
+        from .messages import explain       # the plain sentence + exact fix steps to read to the user
+        obj = {**obj, **explain(obj["code"], obj.get("error"))}
     sys.stdout.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
     return 0 if obj.get("ok") else 1
 
@@ -414,13 +417,66 @@ def cmd_tally_trial(args) -> dict:
 def cmd_tally_plan(args) -> dict:
     from .posting import plan
     p = plan(args.session, only=args.bill)
+    _explained(p.get("vouchers") or [])
     _print_plan(p)
     return {"command": "tally plan", **p}
 
 
+def _explained(rows):
+    """Per-bill codes get the same plain sentence + fix steps as a failed command."""
+    from .messages import explain
+    items = rows.items() if isinstance(rows, dict) else enumerate(rows)
+    for _, x in items:
+        if isinstance(x, dict) and x.get("code") and "say" not in x:
+            x.update(explain(x["code"], x.get("error") or x.get("note")))
+    return rows
+
+
+def cmd_copy_company(args) -> dict:
+    """The TRIAL COPY from the SHUT company's data folder; then --mark once the user loaded the copy alone."""
+    from . import copycompany as CC
+    from .setup import status_report
+    from .tally.export import TallySession
+    ts = TallySession(host=args.host, port=args.port, timeout=20)
+    if args.mark:
+        r = CC.mark(args.company, ts=ts, confirm=args.confirm)
+    else:
+        r = CC.copy(args.company, ts=ts, data=args.data, to=args.to)
+        print("\n".join(f"{i}. {x}" for i, x in enumerate(r["how_to_load"], 1)), file=sys.stderr)
+    return {"command": "copy-company", **r, "setup": status_report()["checklist"]}
+
+
+def cmd_start(args) -> dict:
+    """One-sentence start: read the scans, pick the company by buyer GSTIN, one-line confirm, then the batch."""
+    from . import start as ST
+    from .tally.export import TallySession
+    ts = TallySession(host=args.host, port=args.port, timeout=60)
+    if args.confirm:
+        if not args.session:
+            return {"ok": False, "code": "BAD_ARGUMENTS", "error": "--confirm needs --session (from the first step)"}
+        r = ST.confirm(args.session, ts=ts)
+    else:
+        if not args.inputs and not args.session:
+            return {"ok": False, "code": "NO_INPUTS", "error": "name the folder or files with the scans"}
+        inputs = args.inputs
+        if not inputs:
+            import json as _j
+            from .session import session_dir
+            info = session_dir(ST.scratch_name(args.session)) / "start.json"
+            inputs = _j.loads(info.read_text("utf-8"))["inputs"] if info.exists() else []
+        r = ST.begin(inputs, ts=ts, session=args.session, company=args.company, offline=args.offline, ocr=args.ocr,
+                     voucher_type=args.voucher_type, gstin=args.gstin)
+        if r.get("confirm_line"):
+            print(r["confirm_line"], file=sys.stderr)
+        elif r.get("ask"):
+            print(r["ask"], file=sys.stderr)
+    return {"command": "start", **r}
+
+
 def cmd_tally_post(args) -> dict:
     from .posting import post
-    r = post(args.session, confirm=args.confirm, only=args.bill)
+    r = post(args.session, confirm=args.confirm, only=args.bill, with_masters=args.with_masters)
+    _explained(r.get("results") or {})
     for bid, x in r["results"].items():
         rb = x.get("readback") or {}
         print(f"{bid}: {x['status']}" + (f" {x.get('code')}: {x.get('error')}" if x.get("code") else "")
@@ -609,6 +665,29 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--offline", action="store_true", help="the user wants scans to stay on this computer")
     x.set_defaults(fn=cmd_setup)
 
+    cc = sub.add_parser("copy-company", help="make the TRIAL COPY from the SHUT company's data folder; "
+                                             "--mark once the copy is loaded alone")
+    cc.add_argument("--company", required=True, help="company name exactly as in Tally")
+    cc.add_argument("--data", help="Tally's data folder (default: the Data= line of tally.ini)")
+    cc.add_argument("--to", help="new folder for the copy (default: trial_copies/<company>-<time> in the tia folder)")
+    cc.add_argument("--mark", action="store_true", help="the copy is loaded: check it and (with --confirm) mark it")
+    cc.add_argument("--confirm", action="store_true", help="with --mark: create the marker ledger, after the user's yes")
+    _tally_args(cc, 20)
+    cc.set_defaults(fn=cmd_copy_company)
+
+    sp = sub.add_parser("start", help="\"post the bills in <folder>\": read the scans, pick the company by buyer "
+                                      "GSTIN, one-line confirm (--confirm after the yes)")
+    sp.add_argument("inputs", nargs="*", help="folder(s) or files with the scans")
+    sp.add_argument("--session", help="batch id (printed by the first step; new one if omitted)")
+    sp.add_argument("--company", help="when none or several companies match: the one the user named")
+    sp.add_argument("--gstin", help="when the bills name several registrations of the company: the one to use")
+    sp.add_argument("--voucher-type", help="purchase voucher type when the company has several")
+    sp.add_argument("--offline", action="store_true", help="scans must not leave this computer")
+    sp.add_argument("--ocr", default="rapid")
+    sp.add_argument("--confirm", action="store_true", help="after the user said yes to the one-line company check")
+    _tally_args(sp, 60)
+    sp.set_defaults(fn=cmd_start)
+
     tally = sub.add_parser("tally", help="TallyPrime commands")
     tsub = tally.add_subparsers(dest="tally_cmd", required=True)
     pr = tsub.add_parser("probe", help="READ-ONLY: capture real Tally responses and report which fields exist")
@@ -694,6 +773,8 @@ def build_parser() -> argparse.ArgumentParser:
     tq.add_argument("--bill", action="append", help="only these bills; repeatable")
     tq.add_argument("--confirm", action="store_true", help="only after the user answered yes to "
                                                            "'Post N vouchers to <Company>?'")
+    tq.add_argument("--with-masters", action="store_true", help="TRIAL COPY only: create the plan's ledgers and post "
+                                                                "under the one yes the plan's with_masters.question got")
     tq.set_defaults(fn=cmd_tally_post)
     tv = tsub.add_parser("verify", help="READ-ONLY: re-run the read-back of already-posted bills (never imports)")
     tv.add_argument("--session", required=True)
