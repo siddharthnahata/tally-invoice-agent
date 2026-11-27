@@ -68,7 +68,7 @@ def test_backup_older_than_24_hours_asks_again(ready_bill):
     assert e.value.code == "BACKUP_TOO_OLD" and "24 h" in e.value.message
     st = SU.status_report()
     row = next(r for r in st["steps"] if r["id"] == "backup")
-    assert row["status"] == "pending" and not st["ready"]   # re-prompted on the checklist too
+    assert row["status"] == "done" and "older than 24 h" in row["detail"]   # the checklist says so; post refuses
     fresh_backup(s)                                           # today's backup recorded again: posting goes ahead
     r = posting.post(s, confirm=True)
     assert r["ok"] and r["results"]["S-001"]["status"] == "posted"
@@ -136,37 +136,35 @@ def test_environment_ok_on_local_windows():
     assert SU.check_environment({}, "Windows", (3, 12))[0] == "done"
 
 
-def test_mandatory_steps_cannot_be_skipped_and_summary_lists_skips(tmp_path, monkeypatch):
+def test_every_step_is_mandatory_and_the_checklist_ends_ready(tmp_path, monkeypatch):
+    from tia.trials import MARKER
     monkeypatch.setenv("TIA_HOME", str(tmp_path))
-    for ref in (1, "tally", 4, 5, 9):
+    assert [st.id for st in SU.STEPS] == ["environment", "dependencies", "tally", "backup", "restore_copy",
+                                          "mark_copy", "privacy"]
+    for ref in range(1, 8):
         with pytest.raises(SU.SetupError) as e:
             SU.skip(ref, "in a hurry")
         assert e.value.code == "SETUP_STEP_MANDATORY"
-    with pytest.raises(SU.SetupError) as e:
-        SU.skip(7, " ")
-    assert e.value.code == "SETUP_REASON_REQUIRED"
-    with pytest.raises(SU.SetupError) as e:
-        SU.mark_done(4)                                      # a checked step is never just "marked done"
-    assert e.value.code == "SETUP_STEP_CHECKED"
-    with pytest.raises(SU.SetupError):
-        SU.mark_done(5)
-    # every mandatory step done, two recommended ones skipped
+    for ref in (3, 4, 5, 6, 7):
+        with pytest.raises(SU.SetupError) as e:
+            SU.mark_done(ref)                                  # checked or recorded by its own command only
+        assert e.value.code == "SETUP_STEP_CHECKED"
     d = SU.load()
-    for sid in ("environment", "dependencies", "tally", "test_company"):
+    for sid in ("environment", "dependencies", "tally"):
         SU._set(d, SU.BY_ID[sid], "done", "ok")
     SU.save(d)
     folder = tmp_path / "bk"
     folder.mkdir()
     (folder / "TBK1.001").write_bytes(b"x")
     SU.record_backup("Real Co", "g-real", str(folder))
-    SU.acknowledge_privacy(offline=True)
-    SU.mark_done(8)
-    SU.skip(6, "first batch is small; checking in the live books")
-    r = SU.skip("gstp", "no portal checks wanted")
-    assert r["ready"] and r["next"] is None
-    assert r["summary"].startswith("You're ready — say 'start a batch'.")
-    assert "first batch is small" in r["summary"] and "no portal checks wanted" in r["summary"]
-    assert any(line.startswith("– 7") and "skipped (no portal" in line for line in r["checklist"])
+    copy = tmp_path / "copy"
+    (copy / "100000").mkdir(parents=True)
+    (copy / "100000" / "Company.1800").write_bytes(b"x")
+    SU.record_restore("Real Co", str(copy), live_data=str(tmp_path / "Data"))
+    SU.record_copy("Real Co", "g-real", str(copy), MARKER)
+    r = SU.acknowledge_privacy(offline=True)
+    assert r["ready"] and r["next"] is None and r["summary"] == "Ready — say 'start a batch'."
+    assert all(line.startswith("✓") for line in r["checklist"])
     assert SU.load()["steps"]["privacy"]["offline_preferred"] is True
 
 
@@ -196,7 +194,7 @@ def test_cli_setup(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["code"] == "CONFIRM_REQUIRED"
     assert main(["setup", "privacy", "--acknowledge"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["command"] == "setup privacy" and out["steps"][8]["status"] == "done"
+    assert out["command"] == "setup privacy" and out["steps"][6]["status"] == "done"
 
 
 def test_requirements_match_pyproject():

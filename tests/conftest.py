@@ -18,6 +18,16 @@ def demo_template(monkeypatch):
     return DEMO_TEMPLATE
 
 
+@pytest.fixture(autouse=True)
+def tally_version(monkeypatch):
+    """No PowerShell in tests: this computer's TallyPrime is the version the built-in profile was proven on."""
+    from tia.tally import profile
+    v = {"path": "C:/Program Files/TallyPrime/tally.exe", "product": "TallyPrime",
+         "exe_version": profile.BUILTIN["proven_on"]["exe_version"], "file": "tally.exe"}
+    monkeypatch.setattr(profile, "read_tally_version", lambda: v)
+    return v
+
+
 @pytest.fixture
 def locked(tmp_path, monkeypatch):
     """A locked session 'S' for Demo Minerals (fake Tally), TIA_HOME in tmp. Yields (session, fake, home)."""

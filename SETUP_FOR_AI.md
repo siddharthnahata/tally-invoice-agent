@@ -4,25 +4,28 @@ You are an AI assistant (Claude Code or Claude desktop). A user, usually a Chart
 has pasted a link to this repository and said something like "install this repo". Follow this script. After
 setup, `CLAUDE.md` is your playbook for the daily work.
 
+**Target: under 10 minutes.** Seven steps: environment → libraries → Tally connection → backup and restore a copy
+→ mark the copy → privacy → "Ready — say 'start a batch'". No test company, no vouchers typed by hand.
+
 ## How to behave during setup
 
 - **Before each step, explain in two or three plain sentences what it is and why it matters.** No jargon
   ("a private Python folder for this tool", not "venv").
 - **Wait for the user** whenever they must do something in Tally or Windows, or decide something. Ask one thing at a
   time, and confirm it worked before moving on.
-- **Never skip a MANDATORY step**, even if the user asks you to hurry. Explain why it exists. A RECOMMENDED step
-  may be skipped only with the user's reason: `tia setup skip --step N --reason "<their words>"`.
+- **Every step is MANDATORY.** Never skip one, even if the user asks you to hurry; explain why it exists.
 - **Ask before every install**, with one line on why it is needed. Never install anything the user has not
   approved.
-- Never type, ask for or see passwords (Tally, GST portal, email). Never write to a real company during setup.
+- Never type, ask for or see passwords (Tally, GST portal, email). The only write to Tally during setup is the
+  marker ledger in the restored COPY (step 6), after the user's yes.
 - Setup is resumable. The checklist lives in `state/setup.json`. If the user stops, the next time they come back
   run `python -m tia setup` (or `tia setup` once installed) and continue from the step it names as `next`.
 - Every command prints one JSON line (`ok`, and `code` + `error` on failure). The human-readable checklist goes to
   stderr: show it to the user.
 - **Always run commands from the repository folder** (the checklist and all data live under it).
 
-At the start, say once: *"Please use a test company or take a Tally backup before the first live post. Setup will
-walk you through both."*
+At the start, say once: *"Your first posts go to a restored copy of your books, never to the live company. The live
+company is only written after the copy has been checked and with a backup from the same day."*
 
 ## Step 0: get the code (only if it is not on this PC yet)
 
@@ -32,7 +35,7 @@ walk you through both."*
    download the ZIP from the GitHub page (green **Code** button > **Download ZIP**) and extract it. Let them choose.
 3. `cd` into the folder.
 
-## Step 1: MANDATORY, environment
+## Step 1: environment
 
 Say: "tia must run on the same Windows computer as TallyPrime: it talks to Tally at that computer's own address
 and shows the review page only there."
@@ -47,18 +50,18 @@ and shows the review page only there."
   - **Not Windows / WSL**: run it from a normal Windows Command Prompt or PowerShell on the Tally PC.
   - **SSH**: the review page opens only on the Tally PC. Remote Desktop to that PC is fine.
 
-## Step 2: MANDATORY, install the libraries
+## Step 2: install the libraries (ask first)
 
 1. Ask: "May I create a private Python folder for tia (`.venv`)? It keeps tia's libraries separate from anything
    else on this PC." On yes: `python -m venv .venv`. From now on use `.venv\Scripts\python`.
 2. Run `.venv\Scripts\python -m tia setup check --step 2`. Its `missing` list gives each library with `why` and
-   `install`. **Ask for each one** ("May I install pymupdf? It opens the scanned PDFs."), and on yes run its
-   `install` command with `.venv\Scripts\python` in place of `python`.
+   `install`. Ask once for the whole list ("May I install these 7 libraries? pymupdf opens the scanned PDFs, …"),
+   and on yes run each `install` command with `.venv\Scripts\python` in place of `python`.
 3. Ask: "May I install tia itself, so the `tia` command works?" On yes:
    `.venv\Scripts\python -m pip install -e . --no-deps`.
 4. `.venv\Scripts\tia setup check --step 2` must show ✓. From here on, `tia` means `.venv\Scripts\tia`.
 
-## Step 3: MANDATORY, connect to TallyPrime
+## Step 3: connect to TallyPrime
 
 Say: "tia reads ledgers and posts vouchers through TallyPrime's built-in HTTP server. It is off by default."
 
@@ -68,124 +71,56 @@ Guide the user, one screen at a time:
 3. Set **TallyPrime acts as: Both** and **Port: 9000**. Save (Ctrl+A).
 4. Restart TallyPrime when it asks. If Windows asks about the firewall, "Private networks" is enough, because tia
    connects from this same computer.
-5. Open (load) a company: Alt+F3 / F3.
+5. Open (load) the real company: Alt+F3 / F3.
 
 Then `tia setup check --step 3`. On ✗, read the message to the user (Tally not answering, or no company open)
-and help them fix that one thing.
+and help them fix that one thing. It also records this computer's TallyPrime version. If its detail carries a
+**Note** (another version than the one tia's posting profile was proven on), read that one line to the user: it
+is not a problem, the trial posts on the copy check it.
 
-## Step 4: MANDATORY, an empty TEST company and calibration
+## Step 4: backup of the real company
 
-Say: "Before tia writes anything to real books, it proves on a throwaway company exactly how your Tally stores
-imported vouchers, GST and stock. Posting is blocked until this passes."
+Say: "First a backup of your real company, so the books can always be put back. It is also what we make the trial
+copy from."
 
-### 4a. The user creates the test company (you guide, they type)
-
-1. **Alt+K (Company) > Create.** Name it clearly as a test, e.g. `TIA Test Co` (the name must contain "test").
-   State: the same state as the firm they will work on. Any financial year: the calibration vouchers are dated
-   inside the company's **current period** in Tally, read when calibration starts (never after today).
-2. When asked to enable features, or later with **F11 (Features)**:
-   - **Enable Goods and Services Tax (GST): Yes.** Registration: state as above, type Regular, and the same GSTIN as
-     the real firm (nothing is filed from a test company).
-   - **Maintain inventory: Yes.** **Maintain multiple godowns: Yes.**
-3. Load **only** the test company (close the others: F1 > Shut Company) for the first calibration run.
-4. The user does **not** create units, godowns, stock items or ledgers by hand: tia lists and creates them in 4b.
-
-`tia setup check --step 4` tells you what is still missing at any point.
-
-### 4b. Calibration (you run the commands; every write needs the user's yes)
-
-Each command prints a PASS/FAIL table. **On any FAIL: show it to the user and stop. Never work around it, never
-edit `state/tally_calibration.json`.** Before every `--confirm`, say what it will write and get a yes.
-
-1. `tia session new --company "TIA Test Co" --id CAL`. Show the firm profile and get a yes, then
-   `tia session lock --session CAL --confirm`.
-2. **Masters.** `tia tally calibrate-masters --session CAL` (writes nothing): show the user the whole list (unit
-   `MT` with 3 decimals, godown `Main`, stock item `Lime Stone Chips` HSN 25210090 @5%, the party and purchase/tax/
-   round-off ledgers, `Repairs & Maintenance @18%` (SAC 998719), `Freight Inward` (additional expense, GST
-   appropriation), `Purchase @18% (blank HSN)`), which exist and which will be created. On yes:
-   `tia tally calibrate-masters --session CAL --confirm`. It works **only on the test company** (refused with
-   `NOT_TEST_COMPANY` elsewhere) and never changes an existing master: one listed under
-   `existing_with_other_settings` is for the user to correct in Tally (or delete and re-run). If `features` shows
-   inventory or godowns off, the user switches them on with F11 first.
-3. Tell the user what the next command writes **into the test company**: a few test purchase vouchers (references
-   starting `CAL-`). On yes: `tia tally calibrate --session CAL --confirm`. Its output `dates.window` says which
-   dates the calibration vouchers use. For the period check the user moves Tally's period with **Alt+F2** to dates
-   that do **not** include that window (e.g. a later month of the year), then
-   `tia tally calibrate --session CAL --step period --confirm`; afterwards they set the period back.
-4. Accounting invoices (`--party "Kestrel Chemicals Pvt Ltd"` on each):
-   - `tia tally calibrate-acc --session CAL --step guide` prints the **one voucher the user enters by hand**
-     (CAL-ACC/004) with its real date. Walk them through it on the voucher screen, one line at a time:
-     F9 Purchase → Supplier Invoice No `CAL-ACC/004` and the date shown → Party `Kestrel Chemicals Pvt Ltd` →
-     ledger `Repairs & Maintenance @18%` 10,170.00 → Input CGST 915.30 → Input SGST 915.30 → Round Off −0.60 →
-     check the total is 12,000.00 → Ctrl+A to save. Then they tell you it is saved.
-   - `tia tally calibrate-acc --session CAL --step probe`
-   - `tia tally calibrate-acc --session CAL --step acc007 --confirm`
-   - The user opens CAL-ACC/007 in Tally, looks at its tax analysis (Ctrl+O on the voucher, or the GST report)
-     and tells you the **taxable value** they see. `tia tally calibrate-acc --session CAL --step confirm --bill
-     acc007 --taxable <their number>`. **Never type a number they did not read out to you.**
-   - `tia tally calibrate-acc --session CAL --step finalize`
-   - **Blank-HSN ledgers** (bills with several HSN codes, booked to one purchase ledger without an HSN):
-     `tia tally calibrate-acc --session CAL --step blank-hsn --confirm` posts CAL-ACC/008 into
-     `Purchase @18% (blank HSN)` and reads it back. It records a pass only if Tally's GST status is **Included**;
-     until it passes, such bills are refused with `LEDGER_HSN_NOT_CALIBRATED`. Optional, but recommended.
-5. Item invoices (`--party "Kestrel Chemicals Pvt Ltd"` on each):
-   - `probe` → `freight --confirm` (show the freight ledger's settings first) → `show` → `item001 --confirm` →
-     `item002 --confirm` → `negative`.
-   - `multi --confirm --allow-other-companies` needs a second company loaded alongside: ask the user to open any
-     other company too (it is only read, never written).
-   - `tia tally calibrate-item --session CAL --step guide` prints **CAL-ITEM/004**, entered by hand with its real
-     date. Guide them: F9 Purchase, Ctrl+H → **Item Invoice** → Supplier Invoice No `CAL-ITEM/004` and the date →
-     Party Kestrel → purchase ledger `Purchase @5% Local` → item `Lime Stone Chips`, godown `Main`, 30.000 MT,
-     rate 815.00, discount 2 % → freight `Freight Inward` 500.00 → Input CGST 611.53, Input SGST 611.53 →
-     round-off −0.06 → total 25,684.00 → Ctrl+A.
-   - `charges --confirm`, then the user reads CAL-ITEM/005's taxable value in its tax analysis:
-     `confirm-charges --taxable <their number>`.
-   - `finalize`.
-6. `tia setup check --step 4` must now show ✓ (it also says whether blank-HSN ledgers are proven).
-
-## Step 5: MANDATORY, a backup of the real company
-
-Say: "Before tia writes anything to a real company, you take a Tally backup, so the books can always be put back.
-tia asks for a fresh backup every day it posts to that company."
-
-1. In TallyPrime: **Alt+Y (Data) > Backup.** Choose the destination folder (ask the user to pick one, e.g.
-   `D:\TallyBackups`), select the real company, Backup.
+1. In TallyPrime: **Alt+Y (Data) > Backup.** Destination: a folder the user picks (e.g. `D:\TallyBackups`).
+   Select the real company, Backup.
 2. Ask them for the folder path. Then (the company must be open in Tally):
    `tia setup backup --company "<exact company name>" --path "<folder>"`.
-   It checks the folder exists and holds a file written today, and records the path and time.
-3. Posting (and creating ledgers) in any company other than the test company is **refused** with
-   `BACKUP_REQUIRED` / `BACKUP_TOO_OLD` until a backup of that company is recorded in the last 24 hours. Each day the
-   user posts, take and record a new backup first. **Never record a backup the user did not just take.**
+   It checks the folder exists and holds a file written today. **Never record a backup the user did not just
+   take.**
+3. Tell them: on any day tia posts to the **live** company, it first needs a backup from the last 24 hours
+   (`BACKUP_REQUIRED` / `BACKUP_TOO_OLD` otherwise): Alt+Y > Backup, then the same command.
 
-## Step 6: RECOMMENDED, the first real batch on a restored copy
+## Step 5: restore it into a separate folder (the trial copy)
 
-Say: "The safest first run is on a copy of the real books. If anything looks wrong, the live books never saw it."
+Say: "Now we restore that backup into a folder of its own. That copy is where tia makes its first posts; your live
+books are not touched."
 
-1. **Alt+Y > Restore.** Source: the backup folder from step 5. Destination: a **new, empty folder** (e.g.
-   `D:\TallyCopy`), never the live data folder.
-2. **Never load the copy and the live company at the same time.** They have the same company GUID, and tia
-   cannot tell them apart. Close the live company before opening the copy.
-3. Do the first batch on the copy, then check in Tally: Day Book, each voucher's GST tax analysis, Stock Summary.
-4. When the user confirms they did this: `tia setup done --step 6 --note "<what they checked>"`. If they decline:
-   `tia setup skip --step 6 --reason "<their reason>"`.
+Guide them, one screen at a time:
+1. **Shut the live company first** (F3 / Alt+F3 > Shut Company, or F1 > Shut Company). **Copy and live are never
+   loaded at the same time**: they have the same company GUID, name and GSTIN.
+2. Ask them to read out the live company's **data folder** (Tally's Select Company screen shows where each company
+   is kept, e.g. `C:\Users\Public\TallyPrime\Data`).
+3. **Alt+Y > Restore.** Source: the backup folder from step 4. Destination: a **new, empty folder** (e.g.
+   `D:\TallyTrialCopy`), never the live data folder. Select the company, Restore.
+4. `tia setup restore --company "<exact company name>" --path "<restore folder>" --live-data "<live data folder>"`.
+   It refuses a folder that is the backup folder or inside the live data folder (`COPY_FOLDER_NOT_SEPARATE`), and
+   one with nothing restored today (`RESTORE_NOT_TODAY`).
 
-## Step 7: RECOMMENDED, GSTPilot's gstp (optional)
+## Step 6: mark the copy as TRIAL COPY
 
-Say: "Optional. With GSTPilot's `gstp`, tia can check each seller's GSTIN status on the GST portal (a cancelled
-GSTIN blocks the bill) and match bills with your GSTR-2B. Without it, GSTINs are still checked by their check
-digit."
+Say: "Because the copy looks exactly like your live company, tia puts one marker ledger into the copy only. From
+then on tia knows which one is open."
 
-`gstp` is not part of this repository and needs Node.js and a browser. Do not install anything unless the user
-asks for it and approves each install. If they don't want it: `tia setup skip --step 7 --reason "<their words>"`.
-If it is installed later, `tia setup check --step 7`.
+1. Open **only the copy**: F3 / Alt+F3 > Select Company > the restore folder from step 5 > the company. Ask the user
+   to check the folder shown is the restore folder, not the live one.
+2. `tia setup copy --company "<exact company name>" --path "<restore folder>"` (writes nothing). It refuses if any
+   other company is loaded (`OTHER_COMPANIES_LOADED`) or the folder differs from step 5 (`COPY_FOLDER_MISMATCH`).
+3. Tell the user: "This creates one ledger, **TIA TRIAL COPY - DO NOT USE**, under Suspense A/c, in the copy only.
+   OK?" On yes: the same command with `--confirm`. It reads the ledger back and records the copy.
 
-## Step 8: RECOMMENDED, scan quality
-
-Tell the user: scan at **300 DPI**, grey or colour, straight. One bill per page, or one PDF per bill, are both
-fine; a multi-page bill in one PDF is joined automatically. Phone photos work, but expect more values to type in.
-When they have read this: `tia setup done --step 8`.
-
-## Step 9: MANDATORY, privacy notice
+## Step 7: privacy notice
 
 Read this to the user, in your own words:
 
@@ -197,11 +132,58 @@ Read this to the user, in your own words:
 When they say they understand: `tia setup privacy --acknowledge`, adding `--offline` if they want offline to be
 their default. If they chose offline, always add `--offline` to `tia extract` for them.
 
+Also mention, in one line each (no setup step): scans at **300 DPI** give the fewest values to type in; GSTIN
+status and GSTR-2B checks need GSTPilot's optional `gstp` (ask before installing anything for it).
+
 ## The end
 
 Run `tia setup`. When `ready` is true, say its `summary`:
 
-> **You're ready — say 'start a batch'.**
+> **Ready — say 'start a batch'.**
 
-Then list each skipped step and the reason the user gave. If `ready` is false, name the next step and offer to
-continue now or later ("next time, just say 'continue setup'").
+If `ready` is false, name the next step and offer to continue now or later ("next time, just say 'continue
+setup'").
+
+## How the first posts work (trial posts, for you)
+
+tia ships a built-in posting profile: the voucher conventions proven on a live TallyPrime (signs, item invoices,
+freight inside the GST base, GST status Included, blank-HSN ledgers). Each install proves them again, on the copy:
+
+- With the **copy** loaded, the first bill of each kind (accounting invoice, accounting invoice into a ledger
+  without HSN, item invoice, item invoice with freight/charges) is posted **alone**. tia reads it back in depth:
+  amounts, Dr/Cr, inventory lines and stock movement, GST status Included. The other bills wait (`held`).
+- Then ask the user to open the **Day Book** in the copy and check that voucher (the post result's
+  `trial.ask_user` says what to look for). They read the total out to you:
+  `tia tally trial confirm --session <S> --bill <id> --total <what they read>`. **Never type a total they did not
+  read out.** If they say it is wrong: `tia tally trial fail --session <S> --bill <id> --reason "<their words>"`.
+- Passed: that kind is proven for this company on this computer; ask before posting the rest
+  ("Post N vouchers to <Company> (TRIAL COPY)? (yes/no)"). Failed: nothing else posts for that company. Explain in
+  plain words and let the user decide; `tia tally trial reset --mode <m> --confirm` only after their yes.
+- The **live** company (no marker) is posted only with a backup from the last 24 hours AND a passed trial on the
+  copy for every kind of bill in the batch (`TRIAL_ON_COPY_REQUIRED` otherwise). Bills posted to the copy stay
+  approved, so the same batch can then go live.
+- `tia tally trial status --session <S>` shows which kinds are proven.
+
+## Advanced check (optional): calibration on a test company
+
+Only when the user asks for it (e.g. an unusual Tally setup, or to see every convention proven step by step). It
+writes test vouchers, so only into an empty **test** company (name containing "test", loaded alone).
+
+1. The user creates the test company (Alt+K > Create; any financial year; F11: GST on, inventory on, multiple
+   godowns on) and loads only it. `tia session new --company "TIA Test Co" --id CAL`, show the profile, `tia session
+   lock --session CAL --confirm`.
+2. `tia tally calibrate-masters --session CAL` lists the unit, godown, stock item and ledgers it needs; on the
+   user's yes, `--confirm` creates the missing ones (test company only; it never changes an existing master).
+3. `tia tally calibrate --session CAL --confirm`; `dates.window` gives the vouchers' dates. For `--step period` the
+   user moves Tally's period with **Alt+F2** away from that window, then sets it back.
+4. `tia tally calibrate-acc --session CAL --party "Kestrel Chemicals Pvt Ltd" --step guide` prints the reference
+   voucher CAL-ACC/004 the user types by hand; then `probe`, `acc007 --confirm`, `confirm --bill acc007 --taxable
+   <their reading>`, `finalize`, and optionally `blank-hsn --confirm`.
+5. `tia tally calibrate-item --session CAL --party "Kestrel Chemicals Pvt Ltd"`: `probe` → `freight --confirm` →
+   `show` → `item001 --confirm` → `item002 --confirm` → `negative` → `multi --confirm --allow-other-companies` →
+   `guide` (CAL-ITEM/004 typed by hand) → `charges --confirm` → `confirm-charges --taxable <their reading>` →
+   `finalize`.
+
+On any FAIL, show the table to the user and stop; never edit `state/tally_calibration.json`. A failed blank-HSN step
+makes tia refuse blank-HSN ledgers on this computer (`LEDGER_HSN_NOT_CALIBRATED`); the other results are for the
+user's information. The trial posts on the copy are still what allows posting.

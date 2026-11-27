@@ -1,13 +1,18 @@
-"""First-run setup: a resumable checklist in <TIA_HOME>/state/setup.json, and the backup gate for posting.
+"""First-run setup (copy-first, v0.4): a resumable checklist in <TIA_HOME>/state/setup.json, and the backup gate.
 
 Standard library only (plus tia's own stdlib-only modules), so `python -m tia setup` runs before the
-dependencies are installed. The agent's script for these steps is SETUP_FOR_AI.md.
+dependencies are installed. The agent's script for these steps is SETUP_FOR_AI.md. Target: under 10 minutes.
 
-Steps are MANDATORY (never skipped: the tool checks them itself, or records what the user did) or
-RECOMMENDED (the user may skip with a reason, which the final summary repeats).
+1 environment, 2 libraries (installed only after the user's yes), 3 Tally connection (+ Tally version recorded),
+4 backup of the real company, 5 restore it into a SEPARATE folder, 6 mark the restored copy as TRIAL COPY,
+7 privacy notice. Every step is mandatory; the tool checks it or records what the user did.
 
-Backup gate (`require_backup`): posting to, or creating masters in, any company other than the calibration test
-company is refused unless a backup of that company (by GUID) was recorded in the last 24 hours.
+The test company and calibration are no longer part of setup: tia ships a built-in posting profile
+(tia/tally/profile.py) and proves it on each install with trial posts on the copy (tia/trials.py).
+
+Backup gate (`require_backup`): posting to, or creating masters in, a company that is not the marked trial copy
+(nor the optional calibration test company) is refused unless a backup of it (by GUID) was recorded in the last
+24 hours.
 """
 from __future__ import annotations
 
@@ -43,22 +48,18 @@ class Step:
 STEPS = [
     Step(1, "environment", "MANDATORY", "Environment: Windows, same PC as TallyPrime, Python 3.10+", "check",
          "tia talks to TallyPrime at 127.0.0.1 (this computer) and shows the review page only on this computer."),
-    Step(2, "dependencies", "MANDATORY", "Install the Python libraries tia needs", "check",
+    Step(2, "dependencies", "MANDATORY", "Install the Python libraries tia needs (after the user's yes)", "check",
          "PDF reading, QR codes, OCR and the Excel report each need a library."),
     Step(3, "tally", "MANDATORY", "Tally connection: TallyPrime open, HTTP server on port 9000, a company loaded",
-         "check", "Every read and every posted voucher goes through Tally's HTTP server."),
-    Step(4, "test_company", "MANDATORY", "Empty TEST company + calibration of both voucher modes", "check",
-         "Proves how this Tally install stores imported vouchers before anything touches real books. Posting "
-         "stays blocked until it passes."),
-    Step(5, "backup", "MANDATORY", "Backup of the real company (recorded, less than 24 hours old)", "record",
-         "If anything goes wrong, the books can be restored. Posting to a real company is refused without it."),
-    Step(6, "restore_copy", "RECOMMENDED", "Restore the backup into a SEPARATE folder; first real batch on the copy",
-         "record", "The first real batch can be checked in Tally without touching the live books."),
-    Step(7, "gstp", "RECOMMENDED", "GSTPilot's gstp for GSTIN status and GSTR-2B checks (optional)", "check",
-         "Adds the seller's GSTIN status from the GST portal and matches bills with your GSTR-2B."),
-    Step(8, "scan_quality", "RECOMMENDED", "Scan quality: 300 DPI; one bill per page or one PDF per bill is fine",
-         "record", "Clear scans mean fewer values to type in by hand."),
-    Step(9, "privacy", "MANDATORY", "Privacy notice acknowledged (scans are read by Claude; --offline exists)",
+         "check", "Every read and every posted voucher goes through Tally's HTTP server. Its version is recorded."),
+    Step(4, "backup", "MANDATORY", "Backup of the real company (Alt+Y > Backup)", "record",
+         "If anything goes wrong, the books can be restored. Live posting also needs a backup from the last 24 h."),
+    Step(5, "restore_copy", "MANDATORY", "Restore that backup into a SEPARATE folder (the trial copy)", "record",
+         "The first posts go to a copy, never to the live books. Copy and live are never loaded together."),
+    Step(6, "mark_copy", "MANDATORY", "Mark the restored copy as TRIAL COPY in tia", "record",
+         "tia then knows which company is the copy (a marker ledger only in the copy) and runs trial posts "
+         "there first."),
+    Step(7, "privacy", "MANDATORY", "Privacy notice acknowledged (scans are read by Claude; --offline exists)",
          "record", "The user decides, knowing where scan images go."),
 ]
 BY_ID = {s.id: s for s in STEPS}
@@ -97,6 +98,8 @@ def load() -> dict:
     d.setdefault("version", 1)
     d.setdefault("steps", {})
     d.setdefault("backups", {})
+    d.setdefault("restores", {})
+    d.setdefault("copies", {})
     return d
 
 
@@ -111,7 +114,7 @@ def _step(ref: str | int) -> Step:
     for s in STEPS:
         if str(ref) in (s.id, str(s.n)):
             return s
-    raise SetupError("SETUP_UNKNOWN_STEP", f"no setup step {ref!r}; steps are 1-9 or "
+    raise SetupError("SETUP_UNKNOWN_STEP", f"no setup step {ref!r}; steps are 1-{len(STEPS)} or "
                                            + ", ".join(s.id for s in STEPS))
 
 
@@ -164,6 +167,18 @@ def check_dependencies() -> tuple[str, str, dict]:
     return "done", "all libraries installed" + ("" if in_venv else " (not in a virtual environment)"), extra
 
 
+def tally_version_info() -> tuple[dict | None, str | None]:
+    """(version, notice) of this computer's TallyPrime; recorded in setup.json (history kept)."""
+    from .tally.profile import read_tally_version, version_notice
+    v = read_tally_version()
+    d = load()
+    hist = d.setdefault("tally_versions", [])
+    if v and (not hist or hist[-1].get("exe_version") != v.get("exe_version")):
+        hist.append({**v, "recorded_at": _iso(_now())})
+        save(d)
+    return v, version_notice(v)
+
+
 def check_tally(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, ts=None) -> tuple[str, str, dict]:
     from .tally.export import TallyError, TallySession
     if ts is None:
@@ -179,8 +194,11 @@ def check_tally(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, ts=None) -> 
         return "failed", f"Tally answers but the company list failed: {e.message}", {}
     if not cos:
         return "failed", "TallyPrime is running but no company is open: open one (Alt+F3 / F3) and check again.", {}
-    return "done", f"{len(cos)} compan{'y' if len(cos) == 1 else 'ies'} loaded", {
-        "companies": [{"name": c["name"], "guid": c["guid"]} for c in cos]}
+    v, notice = tally_version_info()
+    return "done", (f"{len(cos)} compan{'y' if len(cos) == 1 else 'ies'} loaded; TallyPrime "
+                    f"{(v or {}).get('exe_version') or 'version not readable'}" + (f". {notice}" if notice else "")), {
+        "companies": [{"name": c["name"], "guid": c["guid"]} for c in cos], "tally_version": v,
+        "version_notice": notice}
 
 
 def _calibration() -> dict:
@@ -229,7 +247,7 @@ def check_gstp() -> tuple[str, str, dict]:
 
 
 AUTO = {"environment": lambda h, p: check_environment(), "dependencies": lambda h, p: check_dependencies(),
-        "tally": check_tally, "test_company": check_test_company, "gstp": lambda h, p: check_gstp()}
+        "tally": check_tally}
 
 
 # ------------------------------------------------------------------------------------------- backups
@@ -264,6 +282,74 @@ def record_backup(company: str, guid: str, folder: str, *, now: datetime | None 
         _set(d, BY_ID["backup"], "done", f"backup of {company!r} recorded", company=company)
     save(d)
     return rec
+
+
+def _newest_file(p: Path, depth: int = 2) -> Path | None:
+    files, dirs = [], [p]
+    for _ in range(depth + 1):
+        nxt = []
+        for d in dirs:
+            for f in d.iterdir():
+                (files if f.is_file() else nxt).append(f)
+        dirs = nxt
+    return max(files, key=lambda f: f.stat().st_mtime) if files else None
+
+
+def _inside(a: Path, b: Path) -> bool:
+    return a == b or b in a.parents
+
+
+def record_restore(company: str, folder: str, *, live_data: str | None = None,
+                   now: datetime | None = None) -> dict:
+    """Record that the user restored the recorded backup of `company` into `folder` (Alt+Y > Restore), a folder of
+    its own: not the backup folder and not inside (or around) the live data folder."""
+    now = now or _now()
+    d = load()
+    bks = [b for b in d["backups"].values() if b["company"] == company and b["guid"] != test_company_guid()]
+    if not bks:
+        raise SetupError("RESTORE_NEEDS_BACKUP", f"no backup of {company!r} is recorded yet: do step 4 first "
+                                                 "(`tia setup backup`)")
+    bk = max(bks, key=lambda b: b["recorded_at"])
+    p = Path(folder)
+    if not p.is_dir():
+        raise SetupError("RESTORE_FOLDER_MISSING", f"the restore folder {folder!r} does not exist")
+    p = p.resolve()
+    for other, what in ((bk["folder"], "the backup folder"), (live_data, "the live data folder")):
+        if other and (_inside(p, Path(other).resolve()) or _inside(Path(other).resolve(), p)):
+            raise SetupError("COPY_FOLDER_NOT_SEPARATE", f"the copy must be restored into a folder of its own; "
+                             f"{str(p)!r} is (inside) {what} {other!r}")
+    newest = _newest_file(p)
+    if not newest:
+        raise SetupError("RESTORE_NOT_TODAY", f"{folder!r} is empty: restore the backup into it in Tally "
+                                              "(Alt+Y > Restore), then record it")
+    written = datetime.fromtimestamp(newest.stat().st_mtime).astimezone()
+    if written.date() != now.date():
+        raise SetupError("RESTORE_NOT_TODAY", f"nothing in {folder!r} was written today (newest {newest.name}, "
+                                              f"{written:%Y-%m-%d %H:%M}): restore the backup again today")
+    rec = {"company": company, "guid": bk["guid"], "folder": str(p), "live_data": live_data,
+           "from_backup": bk["folder"], "recorded_at": _iso(now)}
+    d["restores"][bk["guid"]] = rec
+    _set(d, BY_ID["restore_copy"], "done", f"backup of {company!r} restored into {p}", company=company)
+    save(d)
+    return rec
+
+
+def restore_record(guid: str) -> dict | None:
+    return load()["restores"].get(guid)
+
+
+def record_copy(company: str, guid: str, folder: str, marker: str, *, now: datetime | None = None) -> dict:
+    """Called by trials.mark_copy after the marker ledger was created in the copy and read back."""
+    d = load()
+    rec = {"company": company, "guid": guid, "folder": folder, "marker": marker, "marked_at": _iso(now or _now())}
+    d["copies"][guid] = rec
+    _set(d, BY_ID["mark_copy"], "done", f"{company!r} in {folder} is the TRIAL COPY", company=company)
+    save(d)
+    return rec
+
+
+def copy_record(guid: str) -> dict | None:
+    return load()["copies"].get(guid)
 
 
 def backup_status(guid: str, *, now: datetime | None = None) -> dict:
@@ -317,12 +403,12 @@ def run_checks(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, recheck: b
 def _backup_line(d: dict) -> tuple[str, str]:
     real = {g: b for g, b in d["backups"].items() if g != test_company_guid()}
     if not real:
-        return "pending", "no backup of a real company recorded yet (needed before the first real batch)"
+        return "pending", "no backup of the real company recorded yet"
     fresh = [b for g, b in real.items() if backup_status(g)["ok"]]
-    if fresh:
-        return "done", "recorded today: " + ", ".join(b["company"] for b in fresh)
-    return "pending", ("older than 24 h, take today's backup before posting: "
-                       + ", ".join(b["company"] for b in real.values()))
+    old = [b for b in real.values() if b not in fresh]
+    return "done", ("recorded" + (" (less than 24 h old): " + ", ".join(b["company"] for b in fresh) if fresh else "")
+                    + ("; older than 24 h, live posting needs a new one: " + ", ".join(b["company"] for b in old)
+                       if old else ""))
 
 
 def status_report(d: dict | None = None) -> dict:
@@ -330,7 +416,7 @@ def status_report(d: dict | None = None) -> dict:
     rows = []
     for s in STEPS:
         rec = dict(d["steps"].get(s.id) or {"status": "pending", "detail": ""})
-        if s.id == "backup":                                        # re-prompted every day
+        if s.id == "backup":                                        # freshness shown; enforced at live post
             rec["status"], rec["detail"] = _backup_line(d)
         rows.append({"n": s.n, "id": s.id, "level": s.level, "title": s.title, "why": s.why, **rec})
     mandatory_open = [r for r in rows if r["level"] == "MANDATORY" and r["status"] != "done"]
@@ -346,7 +432,7 @@ def status_report(d: dict | None = None) -> dict:
            "next": {"n": nxt["n"], "id": nxt["id"], "guide": f"SETUP_FOR_AI.md, step {nxt['n']}"} if nxt else None,
            "skipped": skipped, "file": str(path())}
     if ready:
-        out["summary"] = "You're ready — say 'start a batch'." + (
+        out["summary"] = "Ready — say 'start a batch'." + (
             " Skipped: " + "; ".join(f"step {s['n']} ({s['title']}): {s['reason']}" for s in skipped)
             if skipped else "")
     elif not mandatory_open:
@@ -356,11 +442,11 @@ def status_report(d: dict | None = None) -> dict:
 
 def mark_done(ref: str | int, note: str = "") -> dict:
     s = _step(ref)
-    if s.kind != "record" or s.id in ("backup", "privacy"):
+    how = {"backup": "recorded with `tia setup backup`", "restore_copy": "recorded with `tia setup restore`",
+           "mark_copy": "recorded with `tia setup copy`", "privacy": "recorded with `tia setup privacy --acknowledge`"}
+    if s.kind != "record" or s.id in how:
         raise SetupError("SETUP_STEP_CHECKED", f"step {s.n} ({s.title}) is "
-                         + ("recorded with `tia setup backup`" if s.id == "backup" else
-                            "recorded with `tia setup privacy --acknowledge`" if s.id == "privacy" else
-                            "checked by the tool: run `tia setup check --step " + str(s.n) + "`"))
+                         + how.get(s.id, "checked by the tool: run `tia setup check --step " + str(s.n) + "`"))
     d = load()
     _set(d, s, "done", note or "confirmed by the user")
     save(d)

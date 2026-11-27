@@ -28,7 +28,9 @@ from .setup import backup_status, require_backup
 from .session import SessionError, firm_in_tally, require_locked, short_hash, state_dir, value
 from .state import State
 from .tally import masters as M
-from .tally.calibrate import CalibrationGateError, check_mode_calibrated, fy_of
+from . import trials as TR
+from .tally import profile as PF
+from .tally.calibrate import CalibrationGateError, fy_of
 from .tally.client import DEFAULT_HOST, DEFAULT_PORT
 from .tally.dupcheck import _d, _s, fetch_books, find_duplicates, month_end
 from .tally.export import TallyError, TallySession
@@ -41,7 +43,7 @@ SIDE_KEYS = ("mode", "voucher_type", "party_ledger", "purchase_ledger", "tax_led
              "charge_ledgers", "items", "cost_centre")
 HEAD_OF = {"cgst": "CGST", "sgst": "SGST/UTGST", "igst": "IGST", "cess": "Cess"}
 BATCH = 25
-VOLATILE = {"review", "status", "rev", "updated_at", "suggestions", "post", "portal", "portal_badges",
+VOLATILE = {"review", "status", "rev", "updated_at", "suggestions", "post", "copy_post", "portal", "portal_badges",
             "seller_status", "firm_check"}  # derived; the flags they cause stay in the digest
 CHARGE_WORDS = ("freight", "cartage", "packing", "transport", "loading", "carriage", "forwarding", "delivery")
 
@@ -467,10 +469,10 @@ def build(bill: dict, side: dict, L: dict, profile: dict, meta: dict) -> Purchas
 
 
 def gate(v: PurchaseVoucher, side: dict, L: dict, profile: dict, bill: dict) -> str:
-    """Every gate an import goes through; returns the XML. Raises VoucherError / CalibrationGateError."""
-    host = value(profile, "tally_host") or DEFAULT_HOST
-    port = int(value(profile, "tally_port") or DEFAULT_PORT)
-    check_mode_calibrated(host, port, side["mode"], has_charges=bool(bill.get("charges")))
+    """Every gate an import goes through; returns the XML. Raises VoucherError / CalibrationGateError.
+    The posting conventions are tia's built-in profile (proven live); each install proves them again with trial
+    posts on the restored copy (tia/trials.py), enforced in plan/post."""
+    PF.check_mode(side["mode"], has_charges=bool(bill.get("charges")))
     if goods_not_in_stock(bill, side, L) and not not_stock_confirmation(value(profile, "company_guid"), bill):
         raise VoucherError("NOT_STOCK_UNCONFIRMED", "goods with quantities as an accounting invoice in an inventory "
                            "company: the user has not confirmed (dashboard, once per supplier) that this supplier's "
@@ -484,16 +486,10 @@ def gate(v: PurchaseVoucher, side: dict, L: dict, profile: dict, bill: dict) -> 
 
 
 def blank_hsn_ok(profile: dict) -> bool:
-    """Accounting invoices into a GST ledger with a rate but no HSN/SAC: allowed once
-    modes.accounting_invoice.ledger_without_hsn passed on this Tally, or on the calibration test company itself
-    (that post is the test; its read-back must show GST status Included)."""
-    p = state_dir() / "tally_calibration.json"
-    if not p.exists():
-        return False
-    c = json.loads(p.read_text("utf-8"))
-    acc = (c.get("modes") or {}).get("accounting_invoice") or {}
-    return bool((acc.get("ledger_without_hsn") or {}).get("passed")) or (
-        bool(c.get("test_company_guid")) and value(profile, "company_guid") == c.get("test_company_guid"))
+    """Accounting invoices into a GST ledger with a rate but no HSN/SAC: part of the built-in profile (read back
+    Included live). Refused only if the optional advanced check failed on this install. The first such bill on
+    each company is a trial post on the copy (mode accounting_blank_hsn)."""
+    return PF.blank_hsn_ok()
 
 
 def lines_of(v: PurchaseVoucher) -> list[dict]:
@@ -567,20 +563,62 @@ def master_xml(m: dict, profile: dict) -> tuple[str, list[tuple[str, str]]]:
 
 # ------------------------------------------------------------------------------------------- plan
 
-def _selected(st: State, only: list[str] | None) -> list[dict]:
+def _selected(st: State, only: list[str] | None, tgt: dict | None = None) -> list[dict]:
+    """Approved bills not yet posted to this target. A post to the TRIAL COPY keeps the bill approved (recorded
+    as copy_post), so the same approved bill can later go to the live company."""
     bills = [b for b in st.bills() if b["status"] == "approved" and (not only or b["id"] in only)]
+    if tgt and tgt["kind"] != "live":
+        return [b for b in bills if not ((b.get("copy_post") or {}).get("mark") == tgt["mark"]
+                                         and (b.get("copy_post") or {}).get("status") in ("posted", "unknown"))]
     return [b for b in bills if (b.get("post") or {}).get("status") not in ("posted", "unknown")]
 
 
+def version_notice() -> str | None:
+    return PF.version_notice(PF.read_tally_version())
+
+
+def one_company_with_guid(ts: TallySession, guid: str) -> None:
+    """Copy and live share the GUID: they must never be loaded together."""
+    same = [c for c in ts.companies() if c["guid"] == guid]
+    if len(same) > 1:
+        raise PostError("COPY_AND_LIVE_LOADED", "two loaded companies have this company's GUID (the trial copy and "
+                        "the live company?): shut one of them in TallyPrime (F1 > Shut Company), then run again",
+                        {"loaded": [c["name"] for c in same]})
+
+
+def trial_split(tgt: dict, guid: str, rows: list[tuple[dict, str]]) -> tuple[list, list, dict | None]:
+    """rows: (bill, mode key) ready to post. Returns (post now, held/refused [(bill, code, msg)], trial or None).
+    Copy/test: the first bill of a mode not yet proven on this company is posted ALONE. Live: every mode must have
+    passed a trial on the copy."""
+    if tgt["kind"] == "live":
+        go, out = [], []
+        for b, key in rows:
+            if TR.proven(guid, key):
+                go.append((b, key))
+            else:
+                out.append((b, "TRIAL_ON_COPY_REQUIRED", f"no passed trial post of {TR.MODE_TEXT[key]} on the trial "
+                            "copy of this company yet: post this kind of bill on the copy first"))
+        return go, out, None
+    first = next(((b, key) for b, key in rows if not TR.proven(guid, key)), None)
+    if not first:
+        return rows, [], None
+    held = [(b, "TRIAL_FIRST", f"waits: the trial post of {TR.MODE_TEXT[first[1]]} (bill {first[0]['id']}) goes "
+             "first, alone, and the user checks it in the Day Book") for b, _ in rows if b is not first[0]]
+    return [first], held, {"bill": first[0]["id"], "mode": first[1], "mode_text": TR.MODE_TEXT[first[1]]}
+
+
 def plan(session: str, *, only: list[str] | None = None, ts: TallySession | None = None) -> dict:
-    """Dry run: every approved bill's voucher (Dr/Cr, Σ = 0), the gates, and the masters to create. No writes to
-    Tally; the Tally lists it reads are stored in the session (check `tally_lists`)."""
+    """Dry run: every approved bill's voucher (Dr/Cr, sum = 0), the gates, the target (TRIAL COPY / live), the trial
+    post if one is due, and the masters to create. No writes to Tally; the Tally lists it reads are stored in the
+    session (check `tally_lists`)."""
     with State(session) as st:
         profile, meta = require_locked(session)
+        guid = value(profile, "company_guid")
         ts = ts or _ts(profile)
         L = refresh_lists(st, ts)
-        out, items = [], []
-        for b in _selected(st, only):
+        tgt = TR.target(guid, L)
+        out, items, ready_rows = [], [], []
+        for b in _selected(st, only, tgt):
             row = {"bill": b["id"], "invoice_no": b.get("invoice_no"), "date": b.get("invoice_date"),
                    "seller": (b.get("seller") or {}).get("name"), "total": b.get("total"), "pages": b.get("pages")}
             bad = approval_problem(st, b)
@@ -589,15 +627,27 @@ def plan(session: str, *, only: list[str] | None = None, ts: TallySession | None
                 continue
             side = b["review"]["tally"]
             row["mode"] = side["mode"]
+            row["trial_mode"] = TR.mode_key(b, side, L)
             items.append({"bill": b["id"], "side": side})
             try:
                 v = build(b, side, L, profile, meta)
                 row["lines"] = lines_of(v)
                 gate(v, side, L, profile, b)
                 row.update(ready=True, narration=v.narration)
+                ready_rows.append((b, row["trial_mode"]))
             except (VoucherError, CalibrationGateError, M.MasterError) as e:
                 row.update(ready=False, code=e.code, error=getattr(e, "message", str(e)))
             out.append(row)
+        go, held, trial = trial_split(tgt, guid, ready_rows)
+        by_id = {r["bill"]: r for r in out}
+        for b, code, msg in held:
+            r = by_id[b["id"]]
+            if code == "TRIAL_ON_COPY_REQUIRED":
+                r.update(ready=False, code=code, error=msg)
+            else:
+                r.update(held=True, code=code, note=msg)
+        if trial:
+            by_id[trial["bill"]]["trial"] = True
         bills = {b["id"]: b for b in st.bills()}
         need = masters_needed(items, L, bills, profile)
         for m in need:
@@ -606,12 +656,19 @@ def plan(session: str, *, only: list[str] | None = None, ts: TallySession | None
             except M.MasterError as e:
                 m["error"] = f"{e.code}: {e.message}"
         ready = [r for r in out if r.get("ready")]
+        now = [r for r in ready if not r.get("held")]
+        stop = TR.stopper(guid)
         return {"ok": True, "session": session, "company": value(profile, "company_name"),
+                "target": {k: tgt[k] for k in ("kind", "label")},
                 "vouchers": out, "ready": len(ready), "refused": len(out) - len(ready),
                 "ready_total": money.fmt(sum(_p(r["total"]) for r in ready)),
+                "will_post": 0 if stop else len(now), "will_post_total": money.fmt(sum(_p(r["total"]) for r in now)),
+                "trial": trial, "stopped_by_trial": stop,
                 "by_mode": {m: sum(1 for r in ready if r.get("mode") == m) for m in MODES},
-                "masters_to_create": need, "backup": backup_status(value(profile, "company_guid")),
-                "writes": "none (dry run)"}
+                "masters_to_create": need,
+                "backup": backup_status(guid) if tgt["kind"] == "live" else
+                {"ok": True, "message": f"{tgt['label']}: no backup needed"},
+                "version_notice": version_notice(), "writes": "none (dry run)"}
 
 
 def create_masters(session: str, *, confirm: bool, ts: TallySession | None = None) -> dict:
@@ -622,10 +679,12 @@ def create_masters(session: str, *, confirm: bool, ts: TallySession | None = Non
         return {"ok": True, "would_create": p["masters_to_create"], "writes": "none: add --confirm after the user "
                                                                               "said yes to these masters"}
     profile, _ = require_locked(session)
-    require_backup(value(profile, "company_name"), value(profile, "company_guid"))   # BACKUP_REQUIRED / _TOO_OLD
     ts = ts or _ts(profile)
     firm_in_tally(ts, profile)
-    company = value(profile, "company_name")
+    company, guid = value(profile, "company_name"), value(profile, "company_guid")
+    one_company_with_guid(ts, guid)
+    if TR.target(guid, {"ledgers": ts.ledgers(company)})["kind"] == "live":
+        require_backup(company, guid)                              # BACKUP_REQUIRED / _TOO_OLD
     done = []
     for m in need:
         xml, _rows = master_xml(m, profile)
@@ -646,11 +705,21 @@ def _posted_path() -> Path:
     return state_dir() / "posted.jsonl"
 
 
-def _posted_keys() -> set:
+def _posted_keys(tgt: dict | None = None) -> set:
+    """Keys already posted to this target: live entries for the live company, this copy mark's entries for the
+    copy (a copy and the live company share the GUID)."""
     p = _posted_path()
     if not p.exists():
         return set()
-    return {tuple(json.loads(x)["key"]) for x in p.read_text("utf-8").splitlines() if x.strip()}
+    out = set()
+    for x in p.read_text("utf-8").splitlines():
+        if not x.strip():
+            continue
+        e = json.loads(x)
+        live = e.get("target", "live") == "live"
+        if (tgt is None or tgt["kind"] == "live") == live and (live or e.get("mark") == tgt["mark"]):
+            out.add(tuple(e["key"]))
+    return out
 
 
 def _key(guid: str, v: PurchaseVoucher) -> tuple:
@@ -707,14 +776,18 @@ def post(session: str, *, confirm: bool, only: list[str] | None = None, ts: Tall
                         "\"Post N vouchers to <Company>? (yes/no)\", and add --confirm only after they say yes")
     profile, meta = require_locked(session)
     company, guid = value(profile, "company_name"), value(profile, "company_guid")
-    require_backup(company, guid)                                  # real company: a backup from the last 24 h
     ts = ts or _ts(profile, timeout=120)
     firm_in_tally(ts, profile)                                     # FIRM_CHANGED_IN_TALLY stops everything
+    one_company_with_guid(ts, guid)                                # copy and live never loaded together
     results: dict[str, dict] = {}
     with State(session) as st:
         L = refresh_lists(st, ts)
+        tgt = TR.target(guid, L)                                   # TRIAL COPY (marker ledger) / test / live
+        if tgt["kind"] == "live":
+            require_backup(company, guid)                          # live company: a backup from the last 24 h
+        TR.raise_if_stopped(guid)                                  # a trial waiting or failed: nothing posts
         todo = []
-        for b in _selected(st, only):
+        for b in _selected(st, only, tgt):
             bad = approval_problem(st, b)
             if bad:
                 results[b["id"]] = {"status": "refused", "code": bad[0], "error": bad[1]}
@@ -727,13 +800,19 @@ def post(session: str, *, confirm: bool, only: list[str] | None = None, ts: Tall
                 results[b["id"]] = {"status": "refused", "code": e.code, "error": getattr(e, "message", str(e))}
                 continue
             todo.append((b, side, v, xml))
+        go, held, trial = trial_split(tgt, guid, [(b, TR.mode_key(b, side, L)) for b, side, _, _ in todo])
+        for b, code, msg in held:
+            results[b["id"]] = {"status": "refused" if code == "TRIAL_ON_COPY_REQUIRED" else "held", "code": code,
+                                "error": msg}
+        keys = {b["id"]: k for b, k in go}
+        todo = [t for t in todo if t[0]["id"] in keys]
         if not todo:
-            return {"ok": not results, "company": company, "posted": 0, "results": results,
-                    "message": "nothing to post"}
+            return {"ok": not [r for r in results.values() if r["status"] != "held"], "company": company,
+                    "target": tgt["label"], "posted": 0, "results": results, "message": "nothing to post"}
         # Tally duplicate check: REFERENCE + party GSTIN, month-chunked, period check (raises TALLY_PERIOD)
         books = fetch_books(ts, company, [v.date for _, _, v, _ in todo],
                             (value(profile, "books_from") or "").replace("-", "") or None, slug_prefix="prepost")
-        done_keys = _posted_keys()
+        done_keys = _posted_keys(tgt)
         ready = []
         for b, side, v, xml in todo:
             hits = find_duplicates(books["vouchers"], L["ledgers"], v.reference, v.party_gstin)
@@ -756,14 +835,14 @@ def post(session: str, *, confirm: bool, only: list[str] | None = None, ts: Tall
                     r = ts.import_xml(f"post_{b['id']}", M.import_envelope(company, "Vouchers", xml))
                 except TallyError as e:                            # timeout: may have been applied; never retried
                     rec = {"status": "unknown", "code": e.code, "error": e.message, "at": _now()}
-                    st.record_post(b["id"], rec)
+                    _record(st, tgt, b["id"], rec)
                     results[b["id"]] = rec
                     continue
                 if not (r["ok"] and r["created"] == 1):
                     rec = {"status": "failed", "code": "IMPORT_REJECTED", "at": _now(),
                            "error": "; ".join(r["line_errors"]) or f"CREATED={r['created']} ERRORS={r['errors']} "
                                                                   f"EXCEPTIONS={r['exceptions']}"}
-                    st.record_post(b["id"], rec)
+                    _record(st, tgt, b["id"], rec)
                     results[b["id"]] = rec
                     continue
                 with _posted_path().open("a", encoding="utf-8") as f:
@@ -771,6 +850,7 @@ def post(session: str, *, confirm: bool, only: list[str] | None = None, ts: Tall
                                         "date": v.date, "total": money.fmt(v.total_paise),
                                         "lastvchid": r.get("lastvchid"), "session": session, "bill": b["id"],
                                         "firm_profile_sha256": meta["firm_profile_sha256"], "source": "post",
+                                        "target": "live" if tgt["kind"] == "live" else "copy", "mark": tgt["mark"],
                                         "at": _now()}, ensure_ascii=False) + "\n")
                 posted.append((b, side, v, r))
         # read-back: one re-export per month touched
@@ -798,12 +878,55 @@ def post(session: str, *, confirm: bool, only: list[str] | None = None, ts: Tall
             rec = {"status": "posted", "at": _now(), "lastvchid": r.get("lastvchid"), "mode": side["mode"],
                    "readback": {"ok": not probs, "problems": probs},
                    "stock": {s.item: stock_rows[s.item] for s in getattr(v, "stock", [])}}
-            st.record_post(b["id"], rec)
+            _record(st, tgt, b["id"], rec)
             results[b["id"]] = rec
-    ok_n = sum(1 for r in results.values() if r["status"] == "posted" and r["readback"]["ok"])
-    return {"ok": all(r["status"] == "posted" and r["readback"]["ok"] for r in results.values()),
-            "company": company, "posted": sum(1 for r in results.values() if r["status"] == "posted"),
-            "verified": ok_n, "results": results, "stock": stock_rows}
+        trial_out = None
+        if trial:
+            trial_out = _trial_result(tgt, guid, trial, todo, results, session, company)
+    done = [r for r in results.values() if r["status"] != "held"]
+    ok_n = sum(1 for r in done if r["status"] == "posted" and r["readback"]["ok"])
+    return {"ok": all(r["status"] == "posted" and r["readback"]["ok"] for r in done),
+            "company": company, "target": tgt["label"],
+            "posted": sum(1 for r in done if r["status"] == "posted"),
+            "verified": ok_n, "held": sum(1 for r in results.values() if r["status"] == "held"),
+            "results": results, "stock": stock_rows, "trial": trial_out, "version_notice": version_notice()}
+
+
+def _record(st: State, tgt: dict, bill_id: str, rec: dict) -> None:
+    if tgt["kind"] == "live":
+        st.record_post(bill_id, rec)
+    else:
+        st.record_copy_post(bill_id, {**rec, "target": tgt["label"], "mark": tgt["mark"]})
+
+
+def _trial_result(tgt: dict, guid: str, trial: dict, todo: list, results: dict, session: str, company: str) -> dict:
+    """Record the trial post: awaiting the user's Day Book check when the deep read-back passed, failed otherwise."""
+    b, side, v, _ = next(t for t in todo if t[0]["id"] == trial["bill"])
+    r = results[b["id"]]
+    from .tally.caldates import human
+    rec = {"bill": b["id"], "session": session, "company": company, "target_label": tgt["label"],
+           "reference": v.reference, "party": v.party_ledger, "date": v.date, "date_human": human(v.date),
+           "total": money.fmt(v.total_paise), "mode": side["mode"], "at": _now(),
+           "stock_lines": [{"item": s.item, "qty": f"{s.qty} {s.unit}", "godown": s.godown}
+                           for s in getattr(v, "stock", [])]}
+    if r["status"] == "posted" and r["readback"]["ok"]:
+        rec.update(status="awaiting_user", readback="ok: amounts, Dr/Cr, inventory, stock movement, GST status "
+                                                     "Included")
+    else:
+        why = r.get("error") or "; ".join(r.get("readback", {}).get("problems") or [])
+        rec.update(status="failed", reason=f"{r['status']}: {why}")
+    TR.record_trial(guid, trial["mode"], rec)
+    out = {**trial, "status": rec["status"]}
+    if rec["status"] == "awaiting_user":
+        out["ask_user"] = TR.ask_user_text(rec)
+        out["then"] = (f"`tia tally trial confirm --session {session} --bill {b['id']} --total <total the user read>`"
+                       f" if they say it is right, or `tia tally trial fail --session {session} --bill {b['id']} "
+                       "--reason \"<their words>\"`")
+    else:
+        out["stop"] = ("the trial post FAILED: nothing else posts for this company. Explain the problems to the "
+                       "user in plain words; they decide (`tia tally trial reset` only after their yes)")
+        out["problems"] = rec["reason"]
+    return out
 
 
 def reverify(session: str, bills: list[str], ts: TallySession | None = None) -> dict:

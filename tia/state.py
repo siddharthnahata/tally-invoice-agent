@@ -533,6 +533,16 @@ class State:
             self._save(bill_id, data, status=status, bump=False)
             self._event("system", f"post_{post['status']}", bill_id, post)
 
+    def record_copy_post(self, bill_id: str, post: dict) -> None:
+        """System: the outcome of a post to the TRIAL COPY. The bill stays approved (it can still go to the live
+        company); the copy result is kept apart from `post`."""
+        with self.tx():
+            row = self._row(bill_id)
+            data = json.loads(row["data"])
+            data["copy_post"] = post
+            self._save(bill_id, data, bump=False)
+            self._event("system", f"copy_post_{post['status']}", bill_id, post)
+
     def suggest(self, bill_id: str, field: str, value: Any, reason: str, *, actor: str = "ai",
                 source: str | None = None, replace: bool = False) -> dict:
         """The AI's / system's only write: a pending suggestion. Never changes the bill, its

@@ -38,30 +38,43 @@ You need:
   docs.anthropic.com. You need a Claude account.
 
 **The easy way:** open Claude Code on the PC where TallyPrime runs, paste the link to this repository and say
-*"install this repo"*. Claude follows `SETUP_FOR_AI.md`: it explains every step, asks before installing anything,
-and walks you through Tally's HTTP server, the test company and calibration, your backup and the privacy notice.
-You can stop at any point and continue later; `tia setup` shows the checklist.
+*"install this repo"*. Claude follows `SETUP_FOR_AI.md`, about 10 minutes, seven steps:
+
+1. check this PC (Windows, Python);
+2. install the libraries (Claude asks first);
+3. connect to TallyPrime;
+4. back up your real company (Alt+Y > Backup);
+5. restore that backup into a separate folder: this is your **trial copy**;
+6. open only the copy and let tia mark it **TRIAL COPY** (one marker ledger, in the copy only, after your yes);
+7. the privacy notice. Then: *"Ready — say 'start a batch'."*
+
+No test company and no vouchers to type by hand. You can stop at any point and continue later; `tia setup` shows
+the checklist.
 
 When setup says you're ready, just say *"start a batch"*. Claude follows the playbook in `CLAUDE.md`: it asks you
 to confirm your firm's details, runs the checks, gives you the link to the review page and tells you what it
 could not read. Nothing is posted until you say **post**.
 
-**Daily backup rule:** tia refuses to post to (or create ledgers in) a real company unless a Tally backup of it
-(Alt+Y > Backup) was recorded in the last 24 hours. The test company is exempt.
+## Safety order: copy first
 
-## Safety order
+**1. Your first batch goes to the trial copy.** tia's posting rules were proven on a live TallyPrime and ship with
+it. On your PC, the first bill of each kind (accounting invoice, accounting invoice into a ledger without HSN,
+item invoice, item invoice with freight) is posted **alone** to the copy and read back: amounts, Dr/Cr, stock
+movement, GST status "Included". Claude then asks you to open it in the **Day Book** and read the total back.
+Only when you say it is right does the rest of that kind post. If anything is wrong, nothing else posts.
 
-**1. Create an empty TEST company in TallyPrime and run the calibration there first** (Claude walks you through
-it: it posts a few test vouchers and checks how your Tally stores them). Posting is refused until calibration
-has passed on your Tally.
+**2. Never load the copy and the live company at the same time.** They have the same company GUID; tia refuses
+to post while both are open.
 
-**2. Back up your real company and restore the backup into a SEPARATE data folder. Never load the copy and the
-live company at the same time: they have the same company GUID.**
+**3. Then your live books.** tia posts to the live company only when (a) a Tally backup of it (Alt+Y > Backup) was
+recorded in the last 24 hours and (b) every kind of bill in the batch has passed its trial on the copy. A bill
+posted to the copy stays approved, so the same batch can go live afterwards.
 
-**3. Run your first real batch on that copy, then check it in Tally: Day Book, the GST Tax Analysis of each
-voucher, and the Stock Summary.**
+If your TallyPrime is a different version from the one the rules were proven on, tia shows a one-line note (not a
+block): the trial posts on the copy are the check.
 
-**4. Only after that, use it on your live books.**
+An optional "advanced check" (calibration on a separate test company) is still there for unusual setups; see
+`SETUP_FOR_AI.md`.
 
 ## Data privacy
 
@@ -92,10 +105,9 @@ qualified person.
 - **Ledgers with GST switched off are refused** for accounting invoices (the GST would fall outside your
   returns): choose a ledger with GST details, or update the ledger in Tally first.
 - Also refused for now: freight/charges in accounting-invoice mode, cost-centre allocation, and ledgers that
-  take their GST rate "as per company/group". Purchase ledgers with a blank HSN are refused until the optional
-  blank-HSN calibration step has passed on your Tally.
-- Creating the calibration masters (unit, godown, stock item) on the test company has been tested against a
-  simulated Tally only; if your Tally rejects one, create it by hand as the list shows and run the step again.
+  take their GST rate "as per company/group".
+- The trial-copy marker, the restore-folder checks and the Tally version reading are new in v0.4 and were tested
+  against a simulated Tally; tell us if your Tally behaves differently.
 
 ## Reporting a problem
 

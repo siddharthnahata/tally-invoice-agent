@@ -7,6 +7,7 @@ import pytest
 from tests.conftest import bill
 from tia import posting, setup
 from tia.session import require_locked, state_dir, value
+from tia import trials as TR
 from tia.state import State, StateError
 from tia.tally import masters as M
 from tia.tally.export import TallySession
@@ -15,8 +16,9 @@ SELLER = "08NWKFT4719H1Z9"
 GST_OK = {"passed": True}
 
 
-def _calibrate(port, *, item_charges=True, acc_charges=False, backup=True, session="S"):
-    """Calibration passed on another (test) company; by default a fresh backup of the session's company too."""
+def _calibrate(port, *, item_charges=True, acc_charges=False, backup=True, session="S", trials=True):
+    """Live posting allowed: a fresh backup of the session's company and passed trial posts on its copy (all modes),
+    plus an (optional, advanced) calibration record of another test company."""
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
     (d / "tally_calibration.json").write_text(json.dumps({
@@ -27,6 +29,15 @@ def _calibrate(port, *, item_charges=True, acc_charges=False, backup=True, sessi
         encoding="utf-8")
     if backup:
         fresh_backup(session)
+    if trials:
+        passed_trials(session)
+
+
+def passed_trials(session="S", modes=TR.MODE_KEYS):
+    profile, _ = require_locked(session)
+    for m in modes:
+        TR.record_trial(value(profile, "company_guid"), m, {"status": "passed", "bill": f"T-{m}", "total": "1.00",
+                                                             "reference": "T", "at": "2026-11-27T10:00:00"})
 
 
 def fresh_backup(session="S"):
@@ -234,14 +245,15 @@ def test_item_invoice_with_freight(locked):
     assert "<APPROPRIATEFOR>GST</APPROPRIATEFOR>" in xml and "<DISCOUNT>2</DISCOUNT>" in xml
 
 
-def test_item_charges_need_calibration_and_units_must_match(locked):
+def test_item_charges_are_built_in_and_units_must_match(locked):
     s, fake, _ = locked
     _setup(fake, inventory=True)
-    _calibrate(fake.port, item_charges=False)
+    _calibrate(fake.port, item_charges=False)          # an old local calibration record no longer decides
     bad = dict(ITEM_BILL, items=[dict(ITEM_BILL["items"][0], unit="Bags")])
     _load(s, bill(3, **ITEM_BILL), bill(4, **bad))
     _approve(s, "S-003")
-    assert posting.plan(s)["vouchers"][0]["code"] == "CHARGES_NOT_CALIBRATED"
+    v = posting.plan(s)["vouchers"][0]
+    assert v["ready"] and v["trial_mode"] == "item_invoice_charges", v
     with State(s) as st:
         L = posting.stored_lists(st)
         r = posting.resolve(st.bill("S-004"), L, posting.firm_of(require_locked(s)[0]))
@@ -279,11 +291,15 @@ def test_multi_hsn_bill_into_ledger_without_hsn(acc):
         b = st.bill("S-002")
         w = posting.side_warnings(b, b["review"]["tally"], posting.stored_lists(st), posting.firm_of(profile))
     assert [x["severity"] for x in w if x["code"] == "LEDGER_HSN_BLANK"] == ["warn"]
-    p = posting.plan(s)
-    assert p["vouchers"][0]["code"] == "LEDGER_HSN_NOT_CALIBRATED"        # not proven on this Tally
     c = json.loads((state_dir() / "tally_calibration.json").read_text("utf-8"))
-    c["test_company_guid"] = profile["fields"]["company_guid"]["value"]     # posting to the test company = the test
+    c["modes"]["accounting_invoice"]["ledger_without_hsn"] = {"passed": False, "evidence": "CAL-ACC/008"}
     (state_dir() / "tally_calibration.json").write_text(json.dumps(c), encoding="utf-8")
+    p = posting.plan(s)
+    assert p["vouchers"][0]["code"] == "LEDGER_HSN_NOT_CALIBRATED"        # the advanced check FAILED here
+    c["modes"]["accounting_invoice"].pop("ledger_without_hsn")
+    (state_dir() / "tally_calibration.json").write_text(json.dumps(c), encoding="utf-8")
+    p = posting.plan(s)                                                    # built in: allowed
+    assert p["vouchers"][0]["ready"] and p["vouchers"][0]["trial_mode"] == "accounting_blank_hsn"
     res = posting.post(s, confirm=True)
     assert res["ok"] and res["verified"] == 1, res
     xml = fake.imports[-1]

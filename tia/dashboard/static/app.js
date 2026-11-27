@@ -442,6 +442,11 @@ function strip(b, T, blockers) {
     items.push(`<div class="w ${w.severity === "block" ? "block" : "warn"}"><span>${w.severity === "block" ? "✗" : "!"}</span>
     <div>${esc(w.code === "GOODS_NOT_IN_STOCK" ? cap(w.msg) : (PLAIN[w.code] || cap(w.msg)))}</div><div class="acts">${ns}<a data-askw="${i}">Ask AI</a></div></div>`);
   });
+  if (b.copy_post && !b.post) {
+    const c = b.copy_post;
+    items.unshift(c.status === "posted" ? `<div class="w ok"><span>✓</span><div>Posted to the TRIAL COPY${c.readback && !c.readback.ok ? ", but the read-back found problems: " + esc(c.readback.problems.join("; ")) : " and read back correctly"}. It is still approved for the live company.</div></div>`
+      : `<div class="w block"><span>✗</span><div>The post to the TRIAL COPY ${esc(c.status)}: ${esc(c.error || c.code || "")}</div></div>`);
+  }
   if (b.post) {
     const p = b.post;
     items.unshift(p.status === "posted" ? `<div class="w ok"><span>✓</span><div>Posted to Tally${p.readback && !p.readback.ok ? ", but the read-back found problems: " + esc(p.readback.problems.join("; ")) : " and read back correctly"}.</div></div>`

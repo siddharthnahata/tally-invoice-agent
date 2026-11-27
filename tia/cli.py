@@ -399,6 +399,18 @@ def _print_plan(p: dict) -> None:
           file=sys.stderr)
 
 
+def cmd_tally_trial(args) -> dict:
+    """Trial posts (copy-first): status, the user's Day Book check (confirm / fail), reset after their yes."""
+    from . import trials as TR
+    if args.trial_cmd == "status":
+        return {"command": "tally trial status", **TR.status(args.session)}
+    if args.trial_cmd == "confirm":
+        return {"command": "tally trial confirm", **TR.confirm(args.session, args.bill, args.total)}
+    if args.trial_cmd == "fail":
+        return {"command": "tally trial fail", **TR.fail(args.session, args.bill, args.reason)}
+    return {"command": "tally trial reset", **TR.reset(args.session, args.mode, confirm=args.confirm)}
+
+
 def cmd_tally_plan(args) -> dict:
     from .posting import plan
     p = plan(args.session, only=args.bill)
@@ -531,6 +543,15 @@ def cmd_setup(args) -> dict:
                                + (", ".join(sorted(cos)) or "none"))
         rec = SU.record_backup(args.company, cos[args.company]["guid"], args.path)
         r = {**SU.status_report(), "recorded": rec}
+    elif act == "restore":
+        rec = SU.record_restore(args.company, args.path, live_data=args.live_data)
+        r = {**SU.status_report(), "recorded": rec}
+    elif act == "copy":
+        from .tally.export import TallySession
+        from .trials import mark_copy
+        rec = mark_copy(args.company, args.path, confirm=args.confirm,
+                        ts=TallySession(host=args.host, port=args.port, timeout=20))
+        r = {**SU.status_report(), "copy": rec}
     elif act == "done":
         r = SU.mark_done(args.step, args.note or "")
     elif act == "skip":
@@ -556,7 +577,7 @@ def build_parser() -> argparse.ArgumentParser:
     su.set_defaults(fn=cmd_setup, setup_cmd=None)
     ssub = su.add_subparsers(dest="setup_cmd")
     x = ssub.add_parser("check", help="run one step's check again")
-    x.add_argument("--step", required=True, help="1-9 or the step id")
+    x.add_argument("--step", required=True, help="1-7 or the step id")
     _tally_args(x, 20)
     x.set_defaults(fn=cmd_setup)
     x = ssub.add_parser("backup", help="record a Tally backup (Alt+Y > Backup) the user just took")
@@ -564,7 +585,18 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--path", required=True, help="the folder the backup was written to")
     _tally_args(x, 20)
     x.set_defaults(fn=cmd_setup)
-    x = ssub.add_parser("done", help="record a step the user did (6 restore copy, 8 scan quality)")
+    x = ssub.add_parser("restore", help="step 5: record that the backup was restored into a SEPARATE folder")
+    x.add_argument("--company", required=True, help="company name exactly as in Tally (its backup is recorded)")
+    x.add_argument("--path", required=True, help="the folder the copy was restored into")
+    x.add_argument("--live-data", help="the live company's data folder (Tally's company list shows it)")
+    x.set_defaults(fn=cmd_setup)
+    x = ssub.add_parser("copy", help="step 6: mark the restored copy (loaded ALONE) as TRIAL COPY")
+    x.add_argument("--company", required=True)
+    x.add_argument("--path", required=True, help="the folder the copy was restored into (step 5)")
+    x.add_argument("--confirm", action="store_true", help="create the marker ledger in the COPY: after the user's yes")
+    _tally_args(x, 20)
+    x.set_defaults(fn=cmd_setup)
+    x = ssub.add_parser("done", help="record a step the user did")
     x.add_argument("--step", required=True)
     x.add_argument("--note")
     x.set_defaults(fn=cmd_setup)
@@ -629,6 +661,29 @@ def build_parser() -> argparse.ArgumentParser:
     cc.add_argument("--capture", help="folder for raw XML (default tests/fixtures/tally_live/acc_calibration)")
     _tally_args(cc)
     cc.set_defaults(fn=cmd_tally_calibrate_acc)
+
+    tr = tsub.add_parser("trial", help="trial posts on the TRIAL COPY: status, the user's Day Book check, reset")
+    trs = tr.add_subparsers(dest="trial_cmd", required=True)
+    x = trs.add_parser("status", help="which posting modes are proven for this company")
+    x.add_argument("--session", required=True)
+    x.set_defaults(fn=cmd_tally_trial)
+    x = trs.add_parser("confirm", help="the user checked the trial voucher in the Day Book and says it is right")
+    x.add_argument("--session", required=True)
+    x.add_argument("--bill", required=True)
+    x.add_argument("--total", required=True, help="the total the USER read on that voucher in Tally (never typed "
+                                                  "from the bill)")
+    x.set_defaults(fn=cmd_tally_trial)
+    x = trs.add_parser("fail", help="the user found the trial voucher wrong: nothing else posts")
+    x.add_argument("--session", required=True)
+    x.add_argument("--bill", required=True)
+    x.add_argument("--reason", required=True, help="the user's words")
+    x.set_defaults(fn=cmd_tally_trial)
+    x = trs.add_parser("reset", help="let a failed/waiting mode be tried again (only after the user's yes)")
+    x.add_argument("--session", required=True)
+    x.add_argument("--mode", required=True,
+                   choices=["accounting_invoice", "accounting_blank_hsn", "item_invoice", "item_invoice_charges"])
+    x.add_argument("--confirm", action="store_true")
+    x.set_defaults(fn=cmd_tally_trial)
 
     tp = tsub.add_parser("plan", help="DRY RUN: every approved bill's voucher (Dr/Cr, Σ = 0), gates, masters to create")
     tp.add_argument("--session", required=True)
